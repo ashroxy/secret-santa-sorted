@@ -123,7 +123,13 @@ export function OrganizerView({
   if (!group) {
     return (
       <div role="alert" className="rounded-lg border border-[#fecaca] bg-[#fef2f2] p-6 text-sm text-[#991b1b]">
-        {error || 'Group not found.'}
+        <p>{error || 'Group not found.'}</p>
+        <a
+          href="/"
+          className="mt-3 inline-block rounded border border-[#991b1b] bg-white px-3 py-1.5 text-xs font-medium text-[#991b1b] hover:bg-[#fef2f2]"
+        >
+          Create a New Group
+        </a>
       </div>
     );
   }

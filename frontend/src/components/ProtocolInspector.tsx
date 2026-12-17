@@ -29,6 +29,7 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
   const [participants, setParticipants] = useState<GroupParticipantSummary[]>([]);
   const [verification, setVerification] = useState<AuditVerificationResult | null>(null);
   const [rosterVerified, setRosterVerified] = useState<boolean | null>(null);
+  const [forbiddenVerified, setForbiddenVerified] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -49,14 +50,28 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
       setVerification(check);
 
       if (groupRes.rosterHash) {
-        const activeIds = groupRes.participants
-          .filter((p) => p.status !== 'INACTIVE')
-          .map((p) => p.participantId)
-          .sort();
+        const active = groupRes.participants.filter((p) => p.status !== 'INACTIVE');
+        const activeIds = active.map((p) => p.participantId).sort();
         const computedRosterHash = await sha256Hex(activeIds.join(','));
         setRosterVerified(computedRosterHash === groupRes.rosterHash);
+
+        if (groupRes.forbiddenHash) {
+          const byName = new Map(active.map((p) => [p.displayName.toLowerCase(), p]));
+          const resolvedPairs = groupRes.forbiddenNamePairs
+            .map((fp) => {
+              const g = byName.get(fp.giverName.toLowerCase());
+              const r = byName.get(fp.recipientName.toLowerCase());
+              return g && r ? { giverId: g.participantId, recipientId: r.participantId } : null;
+            })
+            .filter((x): x is { giverId: string; recipientId: string } => x !== null);
+          const computedForbiddenHash = await sha256Hex(JSON.stringify(resolvedPairs));
+          setForbiddenVerified(computedForbiddenHash === groupRes.forbiddenHash);
+        } else {
+          setForbiddenVerified(null);
+        }
       } else {
         setRosterVerified(null);
+        setForbiddenVerified(null);
       }
     } catch {
       // Keep last known inspector state if polling fails transiently
@@ -120,6 +135,18 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
                 }`}
               >
                 {rosterVerified ? 'Matched' : 'Mismatch'}
+              </span>
+            </div>
+          )}
+          {forbiddenVerified !== null && (
+            <div className="flex items-center justify-between">
+              <span className="text-[#4b5563]">Forbidden Rules Hash</span>
+              <span
+                className={`font-mono text-[11px] font-medium ${
+                  forbiddenVerified ? 'text-[#14532d]' : 'text-[#991b1b]'
+                }`}
+              >
+                {forbiddenVerified ? 'Matched' : 'Mismatch'}
               </span>
             </div>
           )}

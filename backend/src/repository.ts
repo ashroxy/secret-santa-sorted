@@ -7,7 +7,7 @@ import {
   TransactWriteCommand,
   UpdateCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { AuditEvent, ForbiddenEdge } from '@sss/core';
+import type { AuditEvent, ForbiddenEdge, WrappedVaultKey } from '@sss/core';
 
 export type GroupStatus = 'OPEN' | 'DRAWN' | 'REPAIR_BLOCKED';
 export type ParticipantStatus = 'ACTIVE' | 'DROPOUT_PENDING' | 'INACTIVE';
@@ -33,6 +33,7 @@ export interface GroupRecord {
   auditSequence: number;
   createdAt: string;
   drawnAt?: string;
+  expiresAt?: number;
   version: number;
 }
 
@@ -44,6 +45,7 @@ export interface ParticipantRecord {
   encPublicKey: string;
   signPublicKey: string;
   encryptedEnvelope: string | null;
+  wrappedVault?: WrappedVaultKey;
   envelopeVersion: number;
   status: ParticipantStatus;
   joinedAt: string;
@@ -190,6 +192,7 @@ export interface GroupRepository {
   listHandoffs(groupId: string): Promise<HandoffRecord[]>;
   getHandoff(groupId: string, dropoutId: string): Promise<HandoffRecord | null>;
   listAuditEvents(groupId: string): Promise<AuditEvent[]>;
+  saveWrappedVault(groupId: string, participantId: string, wrappedVault: WrappedVaultKey): Promise<void>;
 }
 
 export class MemoryRepository implements GroupRepository {
@@ -455,6 +458,16 @@ export class MemoryRepository implements GroupRepository {
   async listAuditEvents(groupId: string): Promise<AuditEvent[]> {
     const list = this.audits.get(groupId);
     return list ? list.map((e) => ({ ...e })) : [];
+  }
+
+  async saveWrappedVault(
+    groupId: string,
+    participantId: string,
+    wrappedVault: WrappedVaultKey
+  ): Promise<void> {
+    const p = this.participants.get(groupId)?.get(participantId);
+    if (!p) throw new NotFoundError('Participant not found.');
+    p.wrappedVault = wrappedVault;
   }
 }
 
@@ -982,5 +995,25 @@ export class DynamoRepository implements GroupRepository {
       })
     );
     return (res.Items as AuditEvent[] | undefined) ?? [];
+  }
+
+  async saveWrappedVault(
+    groupId: string,
+    participantId: string,
+    wrappedVault: WrappedVaultKey
+  ): Promise<void> {
+    try {
+      await this.doc.send(
+        new UpdateCommand({
+          TableName: this.participantsTable,
+          Key: { groupId, participantId },
+          UpdateExpression: 'SET wrappedVault = :wv',
+          ConditionExpression: 'attribute_exists(participantId)',
+          ExpressionAttributeValues: { ':wv': wrappedVault },
+        })
+      );
+    } catch (err) {
+      wrapDynamoError(err);
+    }
   }
 }

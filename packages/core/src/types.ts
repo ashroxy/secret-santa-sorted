@@ -65,3 +65,23 @@ export interface AuditEvent {
   signature: string;
   createdAt: string;
 }
+
+export interface WrappedVaultKey {
+  version: 1;
+  vaultId: string;
+  wrapKind: 'webauthn-prf' | 'pbkdf2-passphrase';
+  credentialId?: string;
+  kdf: {
+    name: 'HKDF-SHA-256' | 'PBKDF2-SHA-256';
+    saltB64: string;
+    infoB64?: string;
+    iterations?: number;
+  };
+  aead: {
+    name: 'AES-GCM';
+    nonceB64: string;
+    ciphertextB64: string;
+    aadB64: string;
+  };
+  createdAt: string;
+}

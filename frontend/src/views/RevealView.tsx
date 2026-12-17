@@ -4,10 +4,11 @@ import {
   encryptEnvelope,
   sha256Hex,
   signData,
+  unwrapKeyBundleWithPassphrase,
   type EncryptedEnvelopePayload,
   type ParticipantKeyBundle,
 } from '@sss/core';
-import { Lock, RefreshCw, ShieldCheck, Unlock, UserMinus } from 'lucide-react';
+import { CloudDownload, Lock, RefreshCw, ShieldCheck, Unlock, UserMinus } from 'lucide-react';
 import { api, type EnvelopeResponse, type GroupDetailsResponse } from '../api';
 import { loadKeyBundle, saveKeyBundle } from '../vault';
 
@@ -26,6 +27,8 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
     return existing ? JSON.stringify(existing) : '';
   });
   const [decrypted, setDecrypted] = useState<EncryptedEnvelopePayload | null>(null);
+  const [restorePassphrase, setRestorePassphrase] = useState('');
+  const [restoringCloud, setRestoringCloud] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -101,6 +104,24 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
       setDecrypted(payload);
     } catch {
       setError('Decryption failed. Verify your private key and AAD context.');
+    }
+  }
+
+  async function handleCloudRestore() {
+    setError(null);
+    setRestoringCloud(true);
+    try {
+      const { wrappedVault } = await api.getVault(groupId, participantId);
+      const restored = await unwrapKeyBundleWithPassphrase(wrappedVault, restorePassphrase);
+      saveKeyBundle(groupId, participantId, restored);
+      setBundleInput(JSON.stringify(restored));
+      setStatusMessage('Cloud vault unwrapped locally in your browser.');
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Failed to unwrap cloud vault. Check your passphrase.'
+      );
+    } finally {
+      setRestoringCloud(false);
     }
   }
 
@@ -238,7 +259,13 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   if (!data || !group) {
     return (
       <div role="alert" className="rounded-lg border border-[#fecaca] bg-[#fef2f2] p-6 text-sm text-[#991b1b]">
-        {error || 'Envelope not found.'}
+        <p>{error || 'Envelope not found.'}</p>
+        <a
+          href="/"
+          className="mt-3 inline-block rounded border border-[#991b1b] bg-white px-3 py-1.5 text-xs font-medium text-[#991b1b] hover:bg-[#fef2f2]"
+        >
+          Create a New Group
+        </a>
       </div>
     );
   }
@@ -332,18 +359,44 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
             </div>
 
             {!loadKeyBundle(groupId, participantId) && (
-              <div>
-                <label htmlFor="bundle-input" className="block text-xs font-medium text-[#111827]">
-                  Key Bundle JSON Backup
-                </label>
-                <textarea
-                  id="bundle-input"
-                  rows={3}
-                  placeholder="Paste your Key Bundle JSON..."
-                  value={bundleInput}
-                  onChange={(e) => setBundleInput(e.target.value)}
-                  className="mt-1 w-full rounded-md border border-[#d1cdc4] bg-[#faf8f5] p-2 font-mono text-xs"
-                />
+              <div className="space-y-3 rounded-md border border-[#e5e2dc] bg-[#faf8f5] p-4">
+                <div>
+                  <p className="text-xs font-medium text-[#111827]">
+                    Restore from Cloud Vault (Passphrase)
+                  </p>
+                  <div className="mt-1.5 flex flex-col gap-2 sm:flex-row">
+                    <input
+                      type="password"
+                      aria-label="Cloud vault passphrase"
+                      placeholder="Enter your recovery passphrase..."
+                      value={restorePassphrase}
+                      onChange={(e) => setRestorePassphrase(e.target.value)}
+                      className="flex-1 rounded border border-[#d1cdc4] bg-white px-3 py-1.5 text-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={restoringCloud || restorePassphrase.length < 6}
+                      onClick={handleCloudRestore}
+                      className="inline-flex items-center justify-center gap-1.5 rounded border border-[#14532d] bg-white px-3 py-1.5 text-xs font-medium text-[#14532d] hover:bg-[#f0fdf4] disabled:opacity-50"
+                    >
+                      <CloudDownload className="h-3.5 w-3.5" />
+                      {restoringCloud ? 'Unwrapping...' : 'Restore Cloud Vault'}
+                    </button>
+                  </div>
+                </div>
+                <div>
+                  <label htmlFor="bundle-input" className="block text-xs font-medium text-[#111827]">
+                    Or Paste Key Bundle JSON Backup
+                  </label>
+                  <textarea
+                    id="bundle-input"
+                    rows={3}
+                    placeholder="Paste your Key Bundle JSON..."
+                    value={bundleInput}
+                    onChange={(e) => setBundleInput(e.target.value)}
+                    className="mt-1 w-full rounded-md border border-[#d1cdc4] bg-white p-2 font-mono text-xs"
+                  />
+                </div>
               </div>
             )}
 

@@ -8,6 +8,7 @@ import {
   verifySignature,
   type AuditEvent,
   type ForbiddenEdge,
+  type WrappedVaultKey,
 } from '@sss/core';
 import {
   ConflictError,
@@ -111,6 +112,7 @@ export class SecretSantaService {
       auditHeadHash: initialAudit.eventHash,
       auditSequence: 1,
       createdAt,
+      expiresAt: Math.floor(Date.now() / 1000) + 60 * 60 * 24 * 30,
       version: 1,
     };
 
@@ -767,6 +769,48 @@ export class SecretSantaService {
         groupId,
         auditHeadHash: group.auditHeadHash,
         events,
+      },
+    };
+  }
+
+  async saveVault(
+    groupId: string,
+    input: { participantId?: string; wrappedVault?: WrappedVaultKey; signature?: string }
+  ): Promise<ApiResponse> {
+    const { participantId, wrappedVault, signature } = input;
+    if (!participantId || !wrappedVault?.aead?.ciphertextB64 || !signature) {
+      return {
+        status: 400,
+        body: { error: 'participantId, wrappedVault, and signature are required.' },
+      };
+    }
+
+    const participant = await this.repo.getParticipant(groupId, participantId);
+    if (!participant) return { status: 404, body: { error: 'Participant not found.' } };
+
+    const cipherHash = await sha256Hex(wrappedVault.aead.ciphertextB64);
+    const msg = `VAULT_SAVE|${groupId}|${participantId}|${cipherHash}`;
+    const valid = await verifySignature(participant.signPublicKey, msg, signature);
+    if (!valid) {
+      return { status: 403, body: { error: 'Invalid ECDSA signature on VAULT_SAVE.' } };
+    }
+
+    await this.repo.saveWrappedVault(groupId, participantId, wrappedVault);
+    return { status: 200, body: { groupId, participantId, saved: true } };
+  }
+
+  async getVault(groupId: string, participantId: string): Promise<ApiResponse> {
+    const participant = await this.repo.getParticipant(groupId, participantId);
+    if (!participant) return { status: 404, body: { error: 'Participant not found.' } };
+    if (!participant.wrappedVault) {
+      return { status: 404, body: { error: 'No cloud vault backup found for this participant.' } };
+    }
+    return {
+      status: 200,
+      body: {
+        groupId,
+        participantId,
+        wrappedVault: participant.wrappedVault,
       },
     };
   }

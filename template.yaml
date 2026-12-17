@@ -1,6 +1,6 @@
 AWSTemplateFormatVersion: '2010-09-09'
 Transform: AWS::Serverless-2016-10-31
-Description: Secret Santa, Sorted — Zero-Server-Knowledge Blind Gift Exchange (ap-south-1 Free Tier)
+Description: Secret Santa, Sorted — Production Zero-Knowledge Blind Gift Exchange (ap-south-1)
 
 Parameters:
   CorsOrigin:
@@ -11,16 +11,18 @@ Parameters:
 Globals:
   Function:
     Runtime: nodejs20.x
-    Timeout: 10
+    Timeout: 15
     MemorySize: 256
     Architectures:
       - arm64
+    Tracing: Active
     Environment:
       Variables:
         GROUPS_TABLE: !Ref GroupsTable
         PARTICIPANTS_TABLE: !Ref ParticipantsTable
         HANDOFFS_TABLE: !Ref HandoffsTable
         AUDIT_TABLE: !Ref AuditTable
+        CONNECTIONS_TABLE: !Ref ConnectionsTable
 
 Resources:
   SecretSantaApi:
@@ -41,12 +43,59 @@ Resources:
           - Authorization
           - x-admin-token
 
+  SecretSantaWsApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: SecretSantaWebSocket
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: $request.body.action
+
+  WsConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SecretSantaWsApi
+      RouteKey: $connect
+      Target: !Sub 'integrations/${WsConnectIntegration}'
+
+  WsDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SecretSantaWsApi
+      RouteKey: $disconnect
+      Target: !Sub 'integrations/${WsDisconnectIntegration}'
+
+  WsConnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SecretSantaWsApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsFunction.Arn}/invocations'
+
+  WsDisconnectIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SecretSantaWsApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !Sub 'arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${WsFunction.Arn}/invocations'
+
+  WsStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Properties:
+      ApiId: !Ref SecretSantaWsApi
+      StageName: prod
+      AutoDeploy: true
+
   GroupsTable:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
-      StreamSpecification:
-        StreamViewType: NEW_AND_OLD_IMAGES
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
       AttributeDefinitions:
         - AttributeName: groupId
           AttributeType: S
@@ -58,8 +107,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
-      StreamSpecification:
-        StreamViewType: NEW_AND_OLD_IMAGES
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
       AttributeDefinitions:
         - AttributeName: groupId
           AttributeType: S
@@ -75,6 +126,8 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
       AttributeDefinitions:
         - AttributeName: groupId
           AttributeType: S
@@ -90,6 +143,10 @@ Resources:
     Type: AWS::DynamoDB::Table
     Properties:
       BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
       StreamSpecification:
         StreamViewType: NEW_IMAGE
       AttributeDefinitions:
@@ -101,6 +158,26 @@ Resources:
         - AttributeName: groupId
           KeyType: HASH
         - AttributeName: sequence
+          KeyType: RANGE
+
+  ConnectionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      SSESpecification:
+        SSEEnabled: true
+      TimeToLiveSpecification:
+        AttributeName: expiresAt
+        Enabled: true
+      AttributeDefinitions:
+        - AttributeName: groupId
+          AttributeType: S
+        - AttributeName: connectionId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groupId
+          KeyType: HASH
+        - AttributeName: connectionId
           KeyType: RANGE
 
   ApiFunction:
@@ -195,11 +272,93 @@ Resources:
             ApiId: !Ref SecretSantaApi
             Path: /groups/{id}/audit
             Method: GET
+        SaveVault:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/vault
+            Method: POST
+        GetVault:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/vault/{participantId}
+            Method: GET
+
+  WsFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Sourcemap: true
+        EntryPoints:
+          - backend/src/ws.ts
+    Properties:
+      CodeUri: .
+      Handler: ws.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ConnectionsTable
+
+  WsLambdaPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref WsFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SecretSantaWsApi}/*'
+
+  FanoutFunction:
+    Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
+        Sourcemap: true
+        EntryPoints:
+          - backend/src/fanout.ts
+    Properties:
+      CodeUri: .
+      Handler: fanout.handler
+      Environment:
+        Variables:
+          WS_MANAGEMENT_ENDPOINT: !Sub 'https://${SecretSantaWsApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ConnectionsTable
+        - Statement:
+            Effect: Allow
+            Action:
+              - execute-api:ManageConnections
+            Resource: !Sub 'arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SecretSantaWsApi}/prod/POST/@connections/*'
+      Events:
+        AuditStream:
+          Type: DynamoDB
+          Properties:
+            Stream: !GetAtt AuditTable.StreamArn
+            StartingPosition: LATEST
+            BatchSize: 10
+            MaximumRetryAttempts: 3
+            BisectBatchOnFunctionError: true
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
 
 Outputs:
   ApiUrl:
     Description: HTTP API endpoint URL
     Value: !Sub 'https://${SecretSantaApi}.execute-api.${AWS::Region}.amazonaws.com'
+  WsUrl:
+    Description: WebSocket API URL
+    Value: !Sub 'wss://${SecretSantaWsApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
   GroupsTableName:
     Value: !Ref GroupsTable
   ParticipantsTableName:
@@ -208,3 +367,5 @@ Outputs:
     Value: !Ref HandoffsTable
   AuditTableName:
     Value: !Ref AuditTable
+  ConnectionsTableName:
+    Value: !Ref ConnectionsTable

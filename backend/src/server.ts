@@ -126,6 +126,24 @@ app.get('/groups/:id/audit', async (req, res, next) => {
   }
 });
 
+app.post('/groups/:id/vault', async (req, res, next) => {
+  try {
+    const result = await service.saveVault(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/groups/:id/vault/:participantId', async (req, res, next) => {
+  try {
+    const result = await service.getVault(req.params.id, req.params.participantId);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof SyntaxError && 'status' in err && (err as { status: number }).status === 400) {
     res.status(400).json({ error: 'Invalid JSON request body.' });

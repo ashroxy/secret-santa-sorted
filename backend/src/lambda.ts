@@ -100,6 +100,18 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(res.status, res.body);
     }
 
+    const vaultPostMatch = path.match(/^\/groups\/([^/]+)\/vault$/);
+    if (method === 'POST' && vaultPostMatch) {
+      const res = await service.saveVault(vaultPostMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const vaultGetMatch = path.match(/^\/groups\/([^/]+)\/vault\/([^/]+)$/);
+    if (method === 'GET' && vaultGetMatch) {
+      const res = await service.getVault(vaultGetMatch[1], vaultGetMatch[2]);
+      return json(res.status, res.body);
+    }
+
     return json(404, { error: 'Route not found.' });
   } catch (err) {
     console.error('Unhandled Lambda error:', err);

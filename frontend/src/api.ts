@@ -1,4 +1,4 @@
-import type { AuditEvent } from '@sss/core';
+import type { AuditEvent, WrappedVaultKey } from '@sss/core';
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) || '/api';
 
@@ -210,4 +210,18 @@ export const api = {
     request<EnvelopeResponse>(`/groups/${groupId}/envelope/${participantId}`),
 
   getAuditLog: (groupId: string) => request<AuditLogResponse>(`/groups/${groupId}/audit`),
+
+  saveVault: (
+    groupId: string,
+    body: { participantId: string; wrappedVault: WrappedVaultKey; signature: string }
+  ) =>
+    request<{ groupId: string; participantId: string; saved: boolean }>(
+      `/groups/${groupId}/vault`,
+      { method: 'POST', body: JSON.stringify(body) }
+    ),
+
+  getVault: (groupId: string, participantId: string) =>
+    request<{ groupId: string; participantId: string; wrappedVault: WrappedVaultKey }>(
+      `/groups/${groupId}/vault/${participantId}`
+    ),
 };

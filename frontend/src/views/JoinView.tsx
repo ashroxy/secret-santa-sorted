@@ -1,6 +1,12 @@
 import { useState, type FormEvent } from 'react';
-import { generateParticipantKeys } from '@sss/core';
-import { Check, Copy, KeyRound, ShieldCheck } from 'lucide-react';
+import {
+  generateParticipantKeys,
+  sha256Hex,
+  signData,
+  wrapKeyBundleWithPassphrase,
+  type ParticipantKeyBundle,
+} from '@sss/core';
+import { Check, CloudUpload, Copy, KeyRound, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
 import { getKeyFingerprint, saveKeyBundle } from '../vault';
 
@@ -17,10 +23,15 @@ export function JoinView({ groupId, inviteToken, onJoined }: JoinViewProps) {
   const [error, setError] = useState<string | null>(null);
   const [joinedState, setJoinedState] = useState<{
     participantId: string;
+    bundle: ParticipantKeyBundle;
     keyBackupJson: string;
     fingerprint: string;
   } | null>(null);
   const [copiedBackup, setCopiedBackup] = useState(false);
+  const [passphrase, setPassphrase] = useState('');
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const [cloudSynced, setCloudSynced] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
 
   async function handleJoin(e: FormEvent) {
     e.preventDefault();
@@ -41,6 +52,7 @@ export function JoinView({ groupId, inviteToken, onJoined }: JoinViewProps) {
       saveKeyBundle(groupId, res.participantId, bundle);
       setJoinedState({
         participantId: res.participantId,
+        bundle,
         keyBackupJson: JSON.stringify(bundle),
         fingerprint,
       });
@@ -56,6 +68,34 @@ export function JoinView({ groupId, inviteToken, onJoined }: JoinViewProps) {
     await navigator.clipboard.writeText(joinedState.keyBackupJson);
     setCopiedBackup(true);
     setTimeout(() => setCopiedBackup(false), 1800);
+  }
+
+  async function handleCloudVaultSync() {
+    if (!joinedState) return;
+    setCloudError(null);
+    setCloudSyncing(true);
+    try {
+      const wrapped = await wrapKeyBundleWithPassphrase(
+        joinedState.bundle,
+        passphrase,
+        `${groupId}:${joinedState.participantId}`
+      );
+      const cipherHash = await sha256Hex(wrapped.aead.ciphertextB64);
+      const sig = await signData(
+        joinedState.bundle.signPrivateKeyPkcs8,
+        `VAULT_SAVE|${groupId}|${joinedState.participantId}|${cipherHash}`
+      );
+      await api.saveVault(groupId, {
+        participantId: joinedState.participantId,
+        wrappedVault: wrapped,
+        signature: sig,
+      });
+      setCloudSynced(true);
+    } catch (err) {
+      setCloudError(err instanceof Error ? err.message : 'Cloud vault sync failed.');
+    } finally {
+      setCloudSyncing(false);
+    }
   }
 
   if (joinedState) {
@@ -96,6 +136,36 @@ export function JoinView({ groupId, inviteToken, onJoined }: JoinViewProps) {
             value={joinedState.keyBackupJson}
             className="mt-2 w-full rounded border border-[#d1cdc4] bg-white p-2 font-mono text-[11px] text-[#374151]"
           />
+        </div>
+
+        <div className="mt-4 rounded-md border border-[#e5e2dc] bg-[#faf8f5] p-4">
+          <p className="text-xs font-medium text-[#111827]">
+            Optional: Sync Encrypted Vault for Cross-Device Recovery
+          </p>
+          <p className="mt-0.5 text-xs text-[#6b7280]">
+            Your browser encrypts your keys with PBKDF2 (600,000 iterations) + AES-GCM before
+            uploading. The server never sees your passphrase or keys.
+          </p>
+          <div className="mt-2.5 flex flex-col gap-2 sm:flex-row">
+            <input
+              type="password"
+              aria-label="Vault recovery passphrase"
+              placeholder="Choose recovery passphrase (min 6 chars)"
+              value={passphrase}
+              onChange={(e) => setPassphrase(e.target.value)}
+              className="flex-1 rounded border border-[#d1cdc4] bg-white px-3 py-1.5 text-xs"
+            />
+            <button
+              type="button"
+              disabled={cloudSyncing || cloudSynced || passphrase.length < 6}
+              onClick={handleCloudVaultSync}
+              className="inline-flex items-center justify-center gap-1.5 rounded border border-[#14532d] bg-white px-3 py-1.5 text-xs font-medium text-[#14532d] hover:bg-[#f0fdf4] disabled:opacity-50"
+            >
+              <CloudUpload className="h-3.5 w-3.5" />
+              {cloudSynced ? 'Encrypted Vault Synced' : cloudSyncing ? 'Encrypting...' : 'Sync Encrypted Vault'}
+            </button>
+          </div>
+          {cloudError && <p className="mt-2 text-xs text-[#991b1b]">{cloudError}</p>}
         </div>
 
         <div className="mt-6 flex justify-end">
