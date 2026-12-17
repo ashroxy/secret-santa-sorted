@@ -3,12 +3,14 @@ import { Lock } from 'lucide-react';
 import { ProtocolInspector } from './components/ProtocolInspector';
 import { loadAdminToken, saveAdminToken } from './vault';
 import { CreateGroupView } from './views/CreateGroupView';
+import { DemoSandboxView } from './views/DemoSandboxView';
 import { JoinView } from './views/JoinView';
 import { OrganizerView } from './views/OrganizerView';
 import { RevealView } from './views/RevealView';
 
 type RouteState =
   | { view: 'create' }
+  | { view: 'demo' }
   | { view: 'organizer'; groupId: string; token: string; adminToken: string }
   | { view: 'join'; groupId: string; token: string }
   | { view: 'reveal'; groupId: string; participantId: string };
@@ -21,6 +23,7 @@ function parseInitialRoute(): RouteState {
   const adminToken = params.get('admin') ?? (groupId ? loadAdminToken(groupId) ?? '' : '');
   const participantId = params.get('participant') ?? '';
 
+  if (view === 'demo') return { view: 'demo' };
   if (view === 'join' && groupId) return { view: 'join', groupId, token };
   if (view === 'reveal' && groupId && participantId) {
     return { view: 'reveal', groupId, participantId };
@@ -32,10 +35,13 @@ function parseInitialRoute(): RouteState {
 export function App() {
   const [route, setRoute] = useState<RouteState>(parseInitialRoute);
   const [activeEnvelope, setActiveEnvelope] = useState<string | null>(null);
+  const [demoGroupId, setDemoGroupId] = useState<string | null>(null);
 
   function navigate(next: RouteState) {
     const params = new URLSearchParams();
-    if (next.view === 'organizer') {
+    if (next.view === 'demo') {
+      params.set('view', 'demo');
+    } else if (next.view === 'organizer') {
       params.set('view', 'organizer');
       params.set('group', next.groupId);
       if (next.token) params.set('token', next.token);
@@ -51,10 +57,12 @@ export function App() {
     const qs = params.toString();
     window.history.pushState({}, '', qs ? `/?${qs}` : '/');
     setActiveEnvelope(null);
+    if (next.view !== 'demo') setDemoGroupId(null);
     setRoute(next);
   }
 
-  const activeGroupId = route.view === 'create' ? null : route.groupId;
+  const activeGroupId =
+    route.view === 'create' ? null : route.view === 'demo' ? demoGroupId : route.groupId;
 
   return (
     <div className="min-h-screen bg-[#faf8f5] text-[#111827]">
@@ -81,6 +89,7 @@ export function App() {
           <div className={activeGroupId ? 'min-w-0 lg:col-span-8' : ''}>
             {route.view === 'create' && (
               <CreateGroupView
+                onLaunchDemo={() => navigate({ view: 'demo' })}
                 onCreated={(created) => {
                   saveAdminToken(created.groupId, created.adminToken);
                   navigate({
@@ -90,6 +99,17 @@ export function App() {
                     adminToken: created.adminToken,
                   });
                 }}
+              />
+            )}
+
+            {route.view === 'demo' && (
+              <DemoSandboxView
+                onGroupReady={setDemoGroupId}
+                onEnvelopeLoaded={setActiveEnvelope}
+                onOpenJoin={(groupId, token) => navigate({ view: 'join', groupId, token })}
+                onOpenReveal={(groupId, participantId) =>
+                  navigate({ view: 'reveal', groupId, participantId })
+                }
               />
             )}
 

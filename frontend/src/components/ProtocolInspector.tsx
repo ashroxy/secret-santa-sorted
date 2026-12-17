@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
+  sha256Hex,
   verifyAuditChain,
   type AuditEvent,
   type AuditVerificationResult,
   type EncryptedEnvelope,
 } from '@sss/core';
-import { ShieldAlert, ShieldCheck, RefreshCw } from 'lucide-react';
-import { api, type GroupParticipantSummary } from '../api';
+import { RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { api, type GroupDetailsResponse, type GroupParticipantSummary } from '../api';
 
 interface ProtocolInspectorProps {
   groupId: string;
@@ -24,8 +25,10 @@ function parseEnvelopePreview(base64?: string | null): EncryptedEnvelope | null 
 
 export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolInspectorProps) {
   const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [group, setGroup] = useState<GroupDetailsResponse | null>(null);
   const [participants, setParticipants] = useState<GroupParticipantSummary[]>([]);
   const [verification, setVerification] = useState<AuditVerificationResult | null>(null);
+  const [rosterVerified, setRosterVerified] = useState<boolean | null>(null);
   const [loading, setLoading] = useState(true);
 
   const load = useCallback(async () => {
@@ -35,6 +38,7 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
         api.getGroup(groupId),
       ]);
       setEvents(auditRes.events);
+      setGroup(groupRes);
       setParticipants(groupRes.participants);
 
       const pubKeys: Record<string, string> = {};
@@ -43,6 +47,17 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
       }
       const check = await verifyAuditChain(auditRes.events, pubKeys);
       setVerification(check);
+
+      if (groupRes.rosterHash) {
+        const activeIds = groupRes.participants
+          .filter((p) => p.status !== 'INACTIVE')
+          .map((p) => p.participantId)
+          .sort();
+        const computedRosterHash = await sha256Hex(activeIds.join(','));
+        setRosterVerified(computedRosterHash === groupRes.rosterHash);
+      } else {
+        setRosterVerified(null);
+      }
     } catch {
       // Keep last known inspector state if polling fails transiently
     } finally {
@@ -61,6 +76,9 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
   }, [load]);
 
   const envelopePreview = parseEnvelopePreview(activeEnvelopeBase64);
+  const activeHandoff = group?.handoffs.find(
+    (h) => h.state === 'PENDING_CLAIM' || h.state === 'CLAIMED'
+  );
 
   return (
     <aside
@@ -93,8 +111,47 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
             <span className="text-[#4b5563]">AWS Lambda / DynamoDB</span>
             <span className="font-mono text-[11px] text-[#991b1b]">Ciphertext + Hashes Only</span>
           </div>
+          {rosterVerified !== null && (
+            <div className="flex items-center justify-between border-t border-[#e5e2dc] pt-1.5">
+              <span className="text-[#4b5563]">Client Roster Hash Check</span>
+              <span
+                className={`font-mono text-[11px] font-medium ${
+                  rosterVerified ? 'text-[#14532d]' : 'text-[#991b1b]'
+                }`}
+              >
+                {rosterVerified ? 'Matched' : 'Mismatch'}
+              </span>
+            </div>
+          )}
         </div>
       </div>
+
+      {group && (
+        <div className="rounded border border-[#e5e2dc] bg-[#faf8f5] p-3 text-xs">
+          <p className="font-medium text-[#111827]">Protocol State Machine</p>
+          <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[10px]">
+            {(['OPEN', 'DRAWN', 'REPAIR_BLOCKED'] as const).map((st) => (
+              <span
+                key={st}
+                className={`rounded border px-1.5 py-0.5 ${
+                  group.status === st
+                    ? st === 'REPAIR_BLOCKED'
+                      ? 'border-[#991b1b] bg-[#fef2f2] font-semibold text-[#991b1b]'
+                      : 'border-[#14532d] bg-[#f0fdf4] font-semibold text-[#14532d]'
+                    : 'border-[#e5e2dc] bg-white text-[#9ca3af]'
+                }`}
+              >
+                {st}
+              </span>
+            ))}
+          </div>
+          {activeHandoff && (
+            <p className="mt-2 font-mono text-[11px] text-[#92400e]">
+              Active Handoff: {activeHandoff.state}
+            </p>
+          )}
+        </div>
+      )}
 
       {envelopePreview && (
         <div className="rounded border border-[#e5e2dc] bg-[#faf8f5] p-3 text-xs">

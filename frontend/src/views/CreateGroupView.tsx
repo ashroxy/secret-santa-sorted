@@ -4,9 +4,10 @@ import { api, type CreateGroupResponse, type ForbiddenPairInput } from '../api';
 
 interface CreateGroupViewProps {
   onCreated: (group: CreateGroupResponse) => void;
+  onLaunchDemo: () => void;
 }
 
-export function CreateGroupView({ onCreated }: CreateGroupViewProps) {
+export function CreateGroupView({ onCreated, onLaunchDemo }: CreateGroupViewProps) {
   const [name, setName] = useState('');
   const [budget, setBudget] = useState('₹500');
   const [pairs, setPairs] = useState<ForbiddenPairInput[]>([]);
@@ -177,7 +178,14 @@ export function CreateGroupView({ onCreated }: CreateGroupViewProps) {
           </div>
         )}
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <button
+            type="button"
+            onClick={onLaunchDemo}
+            className="rounded-md border border-[#14532d] bg-white px-4 py-2 text-sm font-medium text-[#14532d] hover:bg-[#f0fdf4] focus-visible:outline-2 focus-visible:outline-[#14532d]"
+          >
+            Launch 5-Person Interactive Demo
+          </button>
           <button
             type="submit"
             disabled={submitting}
