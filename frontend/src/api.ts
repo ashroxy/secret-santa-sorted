@@ -13,6 +13,7 @@ export interface CreateGroupResponse {
   name: string;
   budget: string;
   inviteToken: string;
+  adminToken: string;
   status: 'OPEN' | 'DRAWN' | 'REPAIR_BLOCKED';
   forbiddenNamePairs: Array<{ giverName: string; recipientName: string }>;
   auditHeadHash: string;
@@ -132,10 +133,18 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  drawGroup: (groupId: string) =>
+  drawGroup: (groupId: string, adminToken: string) =>
     request<DrawGroupResponse>(`/groups/${groupId}/draw`, {
       method: 'POST',
-      body: JSON.stringify({}),
+      headers: { 'x-admin-token': adminToken },
+      body: JSON.stringify({ adminToken }),
+    }),
+
+  redrawGroup: (groupId: string, adminToken: string) =>
+    request<DrawGroupResponse>(`/groups/${groupId}/redraw`, {
+      method: 'POST',
+      headers: { 'x-admin-token': adminToken },
+      body: JSON.stringify({ adminToken }),
     }),
 
   initiateDropout: (groupId: string, participantId: string) =>
@@ -144,10 +153,14 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ participantId }) }
     ),
 
-  blockDropout: (groupId: string, dropoutId: string, reason?: string) =>
+  blockDropout: (groupId: string, dropoutId: string, adminToken: string, reason?: string) =>
     request<{ groupId: string; dropoutId: string; state: string; status: string; reason: string }>(
       `/groups/${groupId}/dropout/block`,
-      { method: 'POST', body: JSON.stringify({ dropoutId, reason }) }
+      {
+        method: 'POST',
+        headers: { 'x-admin-token': adminToken },
+        body: JSON.stringify({ dropoutId, adminToken, reason }),
+      }
     ),
 
   claimHandoff: (

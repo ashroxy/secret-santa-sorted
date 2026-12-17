@@ -5,6 +5,7 @@ import { api, type GroupDetailsResponse } from '../api';
 interface OrganizerViewProps {
   groupId: string;
   inviteToken: string;
+  adminToken: string;
   onOpenJoin: (groupId: string, token: string) => void;
   onOpenReveal: (groupId: string, participantId: string) => void;
 }
@@ -12,6 +13,7 @@ interface OrganizerViewProps {
 export function OrganizerView({
   groupId,
   inviteToken,
+  adminToken,
   onOpenJoin,
   onOpenReveal,
 }: OrganizerViewProps) {
@@ -39,6 +41,20 @@ export function OrganizerView({
     refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    const shouldPoll =
+      group?.status === 'OPEN' ||
+      group?.handoffs.some((h) => h.state === 'PENDING_CLAIM' || h.state === 'CLAIMED');
+    if (!shouldPoll) return;
+
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        refresh();
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [group?.status, group?.handoffs, refresh]);
+
   async function copyLink() {
     await navigator.clipboard.writeText(joinUrl);
     setCopied(true);
@@ -49,10 +65,23 @@ export function OrganizerView({
     setError(null);
     setDrawing(true);
     try {
-      await api.drawGroup(groupId);
+      await api.drawGroup(groupId, adminToken);
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Draw failed.');
+    } finally {
+      setDrawing(false);
+    }
+  }
+
+  async function handleRedraw() {
+    setError(null);
+    setDrawing(true);
+    try {
+      await api.redrawGroup(groupId, adminToken);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Redraw failed.');
     } finally {
       setDrawing(false);
     }
@@ -74,6 +103,7 @@ export function OrganizerView({
       await api.blockDropout(
         groupId,
         dropoutId,
+        adminToken,
         'Participant offline — no server recovery key exists. Fresh redraw required.'
       );
       await refresh();
@@ -134,7 +164,7 @@ export function OrganizerView({
               <RefreshCw className="h-3.5 w-3.5" />
               Refresh
             </button>
-            {group.status === 'OPEN' && (
+            {group.status === 'OPEN' && adminToken && (
               <button
                 type="button"
                 disabled={drawing || activeCount < 2}
@@ -143,6 +173,17 @@ export function OrganizerView({
               >
                 <Shuffle className="h-3.5 w-3.5" />
                 {drawing ? 'Solving & Encrypting...' : 'Run Blind Draw'}
+              </button>
+            )}
+            {group.status === 'REPAIR_BLOCKED' && adminToken && (
+              <button
+                type="button"
+                disabled={drawing || activeCount < 2}
+                onClick={handleRedraw}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#991b1b] px-4 py-1.5 text-xs font-medium text-white hover:bg-[#7f1d1d] disabled:opacity-50"
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                {drawing ? 'Redrawing...' : 'Start Fresh Redraw'}
               </button>
             )}
           </div>

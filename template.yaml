@@ -26,6 +26,9 @@ Resources:
   SecretSantaApi:
     Type: AWS::Serverless::HttpApi
     Properties:
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 25
       CorsConfiguration:
         AllowOrigins:
           - !Ref CorsOrigin
@@ -36,6 +39,7 @@ Resources:
         AllowHeaders:
           - Content-Type
           - Authorization
+          - x-admin-token
 
   GroupsTable:
     Type: AWS::DynamoDB::Table
@@ -101,8 +105,16 @@ Resources:
 
   ApiFunction:
     Type: AWS::Serverless::Function
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: node20
+        Sourcemap: true
+        EntryPoints:
+          - src/lambda.ts
     Properties:
-      CodeUri: backend/dist/
+      CodeUri: backend/
       Handler: lambda.handler
       Policies:
         - DynamoDBCrudPolicy:
@@ -137,6 +149,12 @@ Resources:
           Properties:
             ApiId: !Ref SecretSantaApi
             Path: /groups/{id}/draw
+            Method: POST
+        RedrawGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/redraw
             Method: POST
         InitiateDropout:
           Type: HttpApi

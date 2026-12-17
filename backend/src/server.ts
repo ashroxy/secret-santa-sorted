@@ -52,7 +52,18 @@ app.post('/groups/:id/join', async (req, res, next) => {
 
 app.post('/groups/:id/draw', async (req, res, next) => {
   try {
-    const result = await service.drawGroup(req.params.id, req.body);
+    const adminToken = req.header('x-admin-token') ?? req.body?.adminToken;
+    const result = await service.drawGroup(req.params.id, { ...req.body, adminToken });
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/redraw', async (req, res, next) => {
+  try {
+    const adminToken = req.header('x-admin-token') ?? req.body?.adminToken;
+    const result = await service.redrawGroup(req.params.id, { adminToken });
     res.status(result.status).json(result.body);
   } catch (err) {
     next(err);
@@ -70,7 +81,8 @@ app.post('/groups/:id/dropout/initiate', async (req, res, next) => {
 
 app.post('/groups/:id/dropout/block', async (req, res, next) => {
   try {
-    const result = await service.blockDropout(req.params.id, req.body);
+    const adminToken = req.header('x-admin-token') ?? req.body?.adminToken;
+    const result = await service.blockDropout(req.params.id, { ...req.body, adminToken });
     res.status(result.status).json(result.body);
   } catch (err) {
     next(err);

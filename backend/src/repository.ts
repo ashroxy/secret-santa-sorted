@@ -23,6 +23,7 @@ export interface GroupRecord {
   name: string;
   budget: string;
   inviteToken: string;
+  adminToken: string;
   forbiddenPairs: ForbiddenEdge[];
   forbiddenNamePairs: ForbiddenNamePair[];
   status: GroupStatus;
@@ -92,6 +93,15 @@ export interface GroupRepository {
     forbiddenHash: string;
     drawnAt: string;
     envelopes: Array<{ participantId: string; encryptedEnvelope: string }>;
+    audit: AuditEvent;
+  }): Promise<void>;
+  commitRedraw(params: {
+    groupId: string;
+    expectedVersion: number;
+    rosterHash: string;
+    forbiddenHash: string;
+    drawnAt: string;
+    envelopes: Array<{ participantId: string; encryptedEnvelope: string; nextVersion: number }>;
     audit: AuditEvent;
   }): Promise<void>;
   initiateDropout(params: {
@@ -208,6 +218,38 @@ export class MemoryRepository implements GroupRepository {
       if (p) {
         p.encryptedEnvelope = encryptedEnvelope;
         p.envelopeVersion = 1;
+      }
+    }
+    group.status = 'DRAWN';
+    group.rosterHash = params.rosterHash;
+    group.forbiddenHash = params.forbiddenHash;
+    group.drawnAt = params.drawnAt;
+    group.auditHeadHash = params.audit.eventHash;
+    group.auditSequence = params.audit.sequence;
+    group.version += 1;
+    this.audits.get(params.groupId)!.push({ ...params.audit });
+  }
+
+  async commitRedraw(params: {
+    groupId: string;
+    expectedVersion: number;
+    rosterHash: string;
+    forbiddenHash: string;
+    drawnAt: string;
+    envelopes: Array<{ participantId: string; encryptedEnvelope: string; nextVersion: number }>;
+    audit: AuditEvent;
+  }): Promise<void> {
+    const group = this.groups.get(params.groupId);
+    if (!group) throw new NotFoundError(`Group ${params.groupId} not found.`);
+    if (group.status !== 'REPAIR_BLOCKED' || group.version !== params.expectedVersion) {
+      throw new ConflictError('Group must be in REPAIR_BLOCKED state to redraw.');
+    }
+    const map = this.participants.get(params.groupId)!;
+    for (const { participantId, encryptedEnvelope, nextVersion } of params.envelopes) {
+      const p = map.get(participantId);
+      if (p) {
+        p.encryptedEnvelope = encryptedEnvelope;
+        p.envelopeVersion = nextVersion;
       }
     }
     group.status = 'DRAWN';
@@ -532,6 +574,61 @@ export class DynamoRepository implements GroupRepository {
     );
   }
 
+  async commitRedraw(params: {
+    groupId: string;
+    expectedVersion: number;
+    rosterHash: string;
+    forbiddenHash: string;
+    drawnAt: string;
+    envelopes: Array<{ participantId: string; encryptedEnvelope: string; nextVersion: number }>;
+    audit: AuditEvent;
+  }): Promise<void> {
+    await this.doc.send(
+      new TransactWriteCommand({
+        TransactItems: [
+          {
+            Update: {
+              TableName: this.groupsTable,
+              Key: { groupId: params.groupId },
+              UpdateExpression:
+                'SET #status = :drawn, rosterHash = :rh, forbiddenHash = :fh, drawnAt = :da, auditHeadHash = :ah, auditSequence = :asq, version = :nv',
+              ConditionExpression: '#status = :blocked AND version = :ev',
+              ExpressionAttributeNames: { '#status': 'status' },
+              ExpressionAttributeValues: {
+                ':drawn': 'DRAWN',
+                ':blocked': 'REPAIR_BLOCKED',
+                ':rh': params.rosterHash,
+                ':fh': params.forbiddenHash,
+                ':da': params.drawnAt,
+                ':ah': params.audit.eventHash,
+                ':asq': params.audit.sequence,
+                ':ev': params.expectedVersion,
+                ':nv': params.expectedVersion + 1,
+              },
+            },
+          },
+          ...params.envelopes.map(({ participantId, encryptedEnvelope, nextVersion }) => ({
+            Update: {
+              TableName: this.participantsTable,
+              Key: { groupId: params.groupId, participantId },
+              UpdateExpression: 'SET encryptedEnvelope = :env, envelopeVersion = :ver',
+              ConditionExpression: 'attribute_exists(participantId)',
+              ExpressionAttributeValues: { ':env': encryptedEnvelope, ':ver': nextVersion },
+            },
+          })),
+          {
+            Put: {
+              TableName: this.auditTable,
+              Item: { groupId: params.groupId, ...params.audit },
+              ConditionExpression: 'attribute_not_exists(#seq)',
+              ExpressionAttributeNames: { '#seq': 'sequence' },
+            },
+          },
+        ],
+      })
+    );
+  }
+
   async initiateDropout(params: {
     groupId: string;
     expectedGroupVersion: number;
@@ -617,9 +714,9 @@ export class DynamoRepository implements GroupRepository {
             Update: {
               TableName: this.participantsTable,
               Key: { groupId: params.groupId, participantId: params.dropoutId },
-              UpdateExpression: 'SET #status = :inactive, encryptedEnvelope = :nullVal',
+              UpdateExpression: 'SET #status = :inactive REMOVE encryptedEnvelope',
               ExpressionAttributeNames: { '#status': 'status' },
-              ExpressionAttributeValues: { ':inactive': 'INACTIVE', ':nullVal': null },
+              ExpressionAttributeValues: { ':inactive': 'INACTIVE' },
             },
           },
           {
@@ -748,11 +845,10 @@ export class DynamoRepository implements GroupRepository {
               TableName: this.participantsTable,
               Key: { groupId: params.groupId, participantId: params.dropoutId },
               UpdateExpression:
-                'SET #status = :inactive, encryptedEnvelope = :nullVal, envelopeVersion = envelopeVersion + :one',
+                'SET #status = :inactive, envelopeVersion = envelopeVersion + :one REMOVE encryptedEnvelope',
               ExpressionAttributeNames: { '#status': 'status' },
               ExpressionAttributeValues: {
                 ':inactive': 'INACTIVE',
-                ':nullVal': null,
                 ':one': 1,
               },
             },

@@ -87,6 +87,7 @@ export class SecretSantaService {
 
     const groupId = randomId('grp');
     const inviteToken = randomId('tok');
+    const adminToken = randomId('adm');
     const createdAt = new Date().toISOString();
 
     const initialAudit = await buildAuditEvent({
@@ -102,6 +103,7 @@ export class SecretSantaService {
       name,
       budget,
       inviteToken,
+      adminToken,
       forbiddenPairs: [],
       forbiddenNamePairs,
       status: 'OPEN',
@@ -120,6 +122,7 @@ export class SecretSantaService {
         name,
         budget,
         inviteToken,
+        adminToken,
         status: 'OPEN',
         forbiddenNamePairs,
         auditHeadHash: initialAudit.eventHash,
@@ -245,10 +248,13 @@ export class SecretSantaService {
 
   async drawGroup(
     groupId: string,
-    input?: { extraForbiddenPairs?: ForbiddenEdge[] }
+    input?: { adminToken?: string; extraForbiddenPairs?: ForbiddenEdge[] }
   ): Promise<ApiResponse> {
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (!input?.adminToken || input.adminToken !== group.adminToken) {
+      return { status: 403, body: { error: 'Valid organizer adminToken is required to draw.' } };
+    }
     if (group.status !== 'OPEN') {
       return { status: 409, body: { error: 'Group has already been drawn.' } };
     }
@@ -351,6 +357,109 @@ export class SecretSantaService {
     }
   }
 
+  async redrawGroup(
+    groupId: string,
+    input?: { adminToken?: string }
+  ): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (!input?.adminToken || input.adminToken !== group.adminToken) {
+      return { status: 403, body: { error: 'Valid organizer adminToken is required to redraw.' } };
+    }
+    if (group.status !== 'REPAIR_BLOCKED') {
+      return { status: 409, body: { error: 'Group must be in REPAIR_BLOCKED state to redraw.' } };
+    }
+
+    const participants = (await this.repo.listParticipants(groupId)).filter(
+      (p) => p.status === 'ACTIVE'
+    );
+    const byId = new Map(participants.map((p) => [p.participantId, p]));
+    const byName = new Map(participants.map((p) => [p.displayName.toLowerCase(), p]));
+
+    const forbiddenPairs: ForbiddenEdge[] = [...group.forbiddenPairs];
+    for (const pair of group.forbiddenNamePairs) {
+      const giver = byName.get(pair.giverName.toLowerCase());
+      const recipient = byName.get(pair.recipientName.toLowerCase());
+      if (giver && recipient) {
+        forbiddenPairs.push({
+          giverId: giver.participantId,
+          recipientId: recipient.participantId,
+        });
+      }
+    }
+
+    try {
+      const sortedIds = participants.map((p) => p.participantId).sort();
+      const [rosterHash, forbiddenHash] = await Promise.all([
+        sha256Hex(sortedIds.join(',')),
+        sha256Hex(JSON.stringify(forbiddenPairs)),
+      ]);
+
+      const assignments = solveAssignments(sortedIds, forbiddenPairs);
+      const drawnAt = new Date().toISOString();
+
+      const envelopes = await Promise.all(
+        Object.entries(assignments).map(async ([giverId, recipientId]) => {
+          const giver = byId.get(giverId)!;
+          const recipient = byId.get(recipientId)!;
+          const nextVersion = giver.envelopeVersion + 1;
+          const encryptedEnvelope = await encryptEnvelope(
+            giver.encPublicKey,
+            {
+              protocol: 'ss-sorted/v1',
+              roomId: groupId,
+              giverId,
+              recipientId: recipient.participantId,
+              recipientName: recipient.displayName,
+              wishlist: recipient.wishlist,
+              edgeVersion: nextVersion,
+              drawnAt,
+            },
+            { roomId: groupId, giverId, edgeVersion: nextVersion, rosterHash }
+          );
+          return { participantId: giverId, encryptedEnvelope, nextVersion };
+        })
+      );
+
+      const audit = await buildAuditEvent({
+        sequence: group.auditSequence + 1,
+        prevHash: group.auditHeadHash,
+        eventType: 'ROUND_REDRAWN',
+        actorId: 'system',
+        payload: { rosterHash, forbiddenHash, envelopesCount: envelopes.length, drawnAt },
+      });
+
+      await this.repo.commitRedraw({
+        groupId,
+        expectedVersion: group.version,
+        rosterHash,
+        forbiddenHash,
+        drawnAt,
+        envelopes,
+        audit,
+      });
+
+      return {
+        status: 200,
+        body: {
+          groupId,
+          status: 'DRAWN',
+          drawnAt,
+          rosterHash,
+          forbiddenHash,
+          envelopesStored: envelopes.length,
+        },
+      };
+    } catch (err) {
+      if (err instanceof SolverError) {
+        return { status: 422, body: { error: err.message, code: err.code } };
+      }
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
   async initiateDropout(
     groupId: string,
     input: { participantId?: string }
@@ -405,7 +514,7 @@ export class SecretSantaService {
 
   async blockDropout(
     groupId: string,
-    input: { dropoutId?: string; reason?: string }
+    input: { dropoutId?: string; reason?: string; adminToken?: string; bypassAdminCheck?: boolean }
   ): Promise<ApiResponse> {
     const dropoutId = input.dropoutId?.trim();
     const reason =
@@ -414,6 +523,9 @@ export class SecretSantaService {
 
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (!input.bypassAdminCheck && (!input.adminToken || input.adminToken !== group.adminToken)) {
+      return { status: 403, body: { error: 'Valid organizer adminToken is required.' } };
+    }
 
     const updatedAt = new Date().toISOString();
     const audit = await buildAuditEvent({
@@ -476,8 +588,7 @@ export class SecretSantaService {
       prevHash: group.auditHeadHash,
       eventType: 'HANDOFF_CLAIMED',
       actorId: predecessorId,
-      payload: { dropoutId, predecessorId, predecessorEdgeVersion },
-      signature,
+      payload: { dropoutId, predecessorId, predecessorEdgeVersion, claimSignature: signature },
     });
 
     try {
@@ -524,6 +635,7 @@ export class SecretSantaService {
       return this.blockDropout(groupId, {
         dropoutId,
         reason: 'Splicing A -> C would violate a forbidden pair rule. A fresh redraw is required.',
+        bypassAdminCheck: true,
       });
     }
 
@@ -552,8 +664,8 @@ export class SecretSantaService {
         predecessorId: handoff.predecessorId,
         newCipherHash,
         rotatedEnvelopesCount: 1,
+        fulfillSignature: signature,
       },
-      signature,
     });
 
     try {

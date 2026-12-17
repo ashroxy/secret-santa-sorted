@@ -17,4 +17,5 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test --workspace=@sss/core
+      - run: npm test --workspace=@sss/backend
       - run: npm run build

@@ -52,6 +52,12 @@ export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolIns
 
   useEffect(() => {
     load();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        load();
+      }
+    }, 4000);
+    return () => window.clearInterval(timer);
   }, [load]);
 
   const envelopePreview = parseEnvelopePreview(activeEnvelopeBase64);

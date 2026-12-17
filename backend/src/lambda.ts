@@ -43,7 +43,15 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     const drawMatch = path.match(/^\/groups\/([^/]+)\/draw$/);
     if (method === 'POST' && drawMatch) {
-      const res = await service.drawGroup(drawMatch[1], body);
+      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const res = await service.drawGroup(drawMatch[1], { ...body, adminToken });
+      return json(res.status, res.body);
+    }
+
+    const redrawMatch = path.match(/^\/groups\/([^/]+)\/redraw$/);
+    if (method === 'POST' && redrawMatch) {
+      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const res = await service.redrawGroup(redrawMatch[1], { adminToken });
       return json(res.status, res.body);
     }
 
@@ -55,7 +63,8 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     const blockDropMatch = path.match(/^\/groups\/([^/]+)\/dropout\/block$/);
     if (method === 'POST' && blockDropMatch) {
-      const res = await service.blockDropout(blockDropMatch[1], body);
+      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const res = await service.blockDropout(blockDropMatch[1], { ...body, adminToken });
       return json(res.status, res.body);
     }
 

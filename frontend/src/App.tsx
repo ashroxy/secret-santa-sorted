@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Lock } from 'lucide-react';
 import { ProtocolInspector } from './components/ProtocolInspector';
+import { loadAdminToken, saveAdminToken } from './vault';
 import { CreateGroupView } from './views/CreateGroupView';
 import { JoinView } from './views/JoinView';
 import { OrganizerView } from './views/OrganizerView';
@@ -8,7 +9,7 @@ import { RevealView } from './views/RevealView';
 
 type RouteState =
   | { view: 'create' }
-  | { view: 'organizer'; groupId: string; token: string }
+  | { view: 'organizer'; groupId: string; token: string; adminToken: string }
   | { view: 'join'; groupId: string; token: string }
   | { view: 'reveal'; groupId: string; participantId: string };
 
@@ -17,13 +18,14 @@ function parseInitialRoute(): RouteState {
   const view = params.get('view');
   const groupId = params.get('group') ?? '';
   const token = params.get('token') ?? '';
+  const adminToken = params.get('admin') ?? (groupId ? loadAdminToken(groupId) ?? '' : '');
   const participantId = params.get('participant') ?? '';
 
   if (view === 'join' && groupId) return { view: 'join', groupId, token };
   if (view === 'reveal' && groupId && participantId) {
     return { view: 'reveal', groupId, participantId };
   }
-  if (view === 'organizer' && groupId) return { view: 'organizer', groupId, token };
+  if (view === 'organizer' && groupId) return { view: 'organizer', groupId, token, adminToken };
   return { view: 'create' };
 }
 
@@ -76,16 +78,18 @@ export function App() {
 
       <main className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         <div className={activeGroupId ? 'grid gap-6 lg:grid-cols-12' : 'mx-auto max-w-3xl'}>
-          <div className={activeGroupId ? 'lg:col-span-8' : ''}>
+          <div className={activeGroupId ? 'min-w-0 lg:col-span-8' : ''}>
             {route.view === 'create' && (
               <CreateGroupView
-                onCreated={(created) =>
+                onCreated={(created) => {
+                  saveAdminToken(created.groupId, created.adminToken);
                   navigate({
                     view: 'organizer',
                     groupId: created.groupId,
                     token: created.inviteToken,
-                  })
-                }
+                    adminToken: created.adminToken,
+                  });
+                }}
               />
             )}
 
@@ -93,6 +97,7 @@ export function App() {
               <OrganizerView
                 groupId={route.groupId}
                 inviteToken={route.token}
+                adminToken={route.adminToken}
                 onOpenJoin={(groupId, token) => navigate({ view: 'join', groupId, token })}
                 onOpenReveal={(groupId, participantId) =>
                   navigate({ view: 'reveal', groupId, participantId })
@@ -120,7 +125,7 @@ export function App() {
           </div>
 
           {activeGroupId && (
-            <div className="lg:col-span-4">
+            <div className="min-w-0 lg:col-span-4">
               <ProtocolInspector groupId={activeGroupId} activeEnvelopeBase64={activeEnvelope} />
             </div>
           )}

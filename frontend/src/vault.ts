@@ -22,6 +22,14 @@ export function loadKeyBundle(groupId: string, participantId: string): Participa
   }
 }
 
+export function saveAdminToken(groupId: string, adminToken: string): void {
+  localStorage.setItem(`sss_admin_${groupId}`, adminToken);
+}
+
+export function loadAdminToken(groupId: string): string | null {
+  return localStorage.getItem(`sss_admin_${groupId}`);
+}
+
 export async function getKeyFingerprint(publicKeySpki: string): Promise<string> {
   const bytes = new TextEncoder().encode(publicKeySpki);
   const digest = await window.crypto.subtle.digest('SHA-256', bytes);
