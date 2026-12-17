@@ -56,13 +56,10 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   }, [refresh]);
 
   useEffect(() => {
-    const hasPendingHandoff = group?.handoffs.some(
-      (h) => h.state === 'PENDING_CLAIM' || h.state === 'CLAIMED'
-    );
     const shouldPoll =
-      data?.groupStatus === 'OPEN' ||
-      data?.status === 'DROPOUT_PENDING' ||
-      Boolean(hasPendingHandoff);
+      Boolean(data) &&
+      data?.status !== 'INACTIVE' &&
+      data?.groupStatus !== 'REPAIR_BLOCKED';
     if (!shouldPoll) return;
 
     const timer = window.setInterval(() => {
@@ -71,16 +68,14 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
       }
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [data?.groupStatus, data?.status, group?.handoffs, refresh]);
+  }, [data, refresh]);
 
-  function getBundle(): ParticipantKeyBundle | null {
+  function parseBundleInput(): ParticipantKeyBundle | null {
     const stored = loadKeyBundle(groupId, participantId);
     if (stored) return stored;
     if (!bundleInput.trim()) return null;
     try {
-      const parsed = JSON.parse(bundleInput.trim()) as ParticipantKeyBundle;
-      saveKeyBundle(groupId, participantId, parsed);
-      return parsed;
+      return JSON.parse(bundleInput.trim()) as ParticipantKeyBundle;
     } catch {
       return null;
     }
@@ -89,9 +84,9 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   async function handleDecrypt() {
     if (!data?.encryptedEnvelope) return;
     setError(null);
-    const bundle = getBundle();
+    const bundle = parseBundleInput();
     if (!bundle) {
-      setError('Paste your Key Bundle JSON backup to decrypt this envelope.');
+      setError('Paste a valid Key Bundle JSON backup to decrypt this envelope.');
       return;
     }
     try {
@@ -101,6 +96,8 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
         edgeVersion: data.envelopeVersion,
         rosterHash: data.rosterHash,
       });
+      // Persist only after decryption succeeds so a wrong key never locks out the input.
+      saveKeyBundle(groupId, participantId, bundle);
       setDecrypted(payload);
     } catch {
       setError('Decryption failed. Verify your private key and AAD context.');
@@ -110,7 +107,7 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   async function handleInitiateDropout() {
     setError(null);
     setStatusMessage(null);
-    const bundle = getBundle();
+    const bundle = parseBundleInput();
     if (!bundle) {
       setError('Key bundle required to sign dropout request.');
       return;
@@ -132,7 +129,7 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
     if (!data) return;
     setError(null);
     setStatusMessage(null);
-    const bundle = getBundle();
+    const bundle = parseBundleInput();
     if (!bundle) {
       setError('Key bundle required to sign handoff claim.');
       return;
@@ -162,7 +159,7 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
     if (!data?.encryptedEnvelope || !group) return;
     setError(null);
     setStatusMessage(null);
-    const bundle = getBundle();
+    const bundle = parseBundleInput();
     if (!bundle) {
       setError('Key bundle required to decrypt your successor and sign handoff.');
       return;
