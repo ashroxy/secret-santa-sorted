@@ -147,10 +147,18 @@ export const api = {
       body: JSON.stringify({ adminToken }),
     }),
 
-  initiateDropout: (groupId: string, participantId: string) =>
+  initiateDropout: (
+    groupId: string,
+    participantId: string,
+    auth: { adminToken?: string; signature?: string }
+  ) =>
     request<{ groupId: string; dropoutId: string; state: string }>(
       `/groups/${groupId}/dropout/initiate`,
-      { method: 'POST', body: JSON.stringify({ participantId }) }
+      {
+        method: 'POST',
+        headers: auth.adminToken ? { 'x-admin-token': auth.adminToken } : {},
+        body: JSON.stringify({ participantId, ...auth }),
+      }
     ),
 
   blockDropout: (groupId: string, dropoutId: string, adminToken: string, reason?: string) =>

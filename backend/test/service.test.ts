@@ -81,8 +81,12 @@ describe('SecretSantaService', () => {
     const giverId = ids[giverToBob];
     const bobId = ids.Bob;
 
-    // 5. Bob initiates dropout -> Giver claims -> Tampered signature rejected -> Valid fulfill
-    await service.initiateDropout(groupId, { participantId: bobId });
+    // 5. Bob initiates dropout (with ECDSA signature) -> Giver claims -> Tampered signature rejected -> Valid fulfill
+    const initSig = await signData(
+      keys.Bob.signPrivateKeyPkcs8,
+      `DROPOUT_INITIATE|${groupId}|${bobId}`
+    );
+    await service.initiateDropout(groupId, { participantId: bobId, signature: initSig });
 
     const claimMsg = `HANDOFF_CLAIM|${groupId}|${bobId}|${giverId}|1`;
     const badClaim = await service.claimHandoff(groupId, {
@@ -126,7 +130,7 @@ describe('SecretSantaService', () => {
     expect(fulfillRes.status).toBe(200);
 
     // 6. Simulate offline participant -> REPAIR_BLOCKED -> Redraw
-    await service.initiateDropout(groupId, { participantId: ids.Carol });
+    await service.initiateDropout(groupId, { participantId: ids.Carol, adminToken });
     const badBlock = await service.blockDropout(groupId, { dropoutId: ids.Carol, adminToken: 'bad' });
     expect(badBlock.status).toBe(403);
 

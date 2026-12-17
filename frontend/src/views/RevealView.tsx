@@ -36,9 +36,13 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
         api.getEnvelope(groupId, participantId),
         api.getGroup(groupId),
       ]);
-      setData(envRes);
+      setData((prev) => {
+        if (prev && prev.envelopeVersion !== envRes.envelopeVersion) {
+          setDecrypted(null);
+        }
+        return envRes;
+      });
       setGroup(grpRes);
-      setDecrypted(null);
       onEnvelopeLoaded?.(envRes.encryptedEnvelope);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load envelope.');
@@ -50,6 +54,24 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  useEffect(() => {
+    const hasPendingHandoff = group?.handoffs.some(
+      (h) => h.state === 'PENDING_CLAIM' || h.state === 'CLAIMED'
+    );
+    const shouldPoll =
+      data?.groupStatus === 'OPEN' ||
+      data?.status === 'DROPOUT_PENDING' ||
+      Boolean(hasPendingHandoff);
+    if (!shouldPoll) return;
+
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        refresh();
+      }
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [data?.groupStatus, data?.status, group?.handoffs, refresh]);
 
   function getBundle(): ParticipantKeyBundle | null {
     const stored = loadKeyBundle(groupId, participantId);
@@ -88,8 +110,17 @@ export function RevealView({ groupId, participantId, onEnvelopeLoaded }: RevealV
   async function handleInitiateDropout() {
     setError(null);
     setStatusMessage(null);
+    const bundle = getBundle();
+    if (!bundle) {
+      setError('Key bundle required to sign dropout request.');
+      return;
+    }
     try {
-      await api.initiateDropout(groupId, participantId);
+      const signature = await signData(
+        bundle.signPrivateKeyPkcs8,
+        `DROPOUT_INITIATE|${groupId}|${participantId}`
+      );
+      await api.initiateDropout(groupId, participantId, { signature });
       setStatusMessage('Dropout initiated. Waiting for your Secret Santa to claim the handoff.');
       await refresh();
     } catch (err) {

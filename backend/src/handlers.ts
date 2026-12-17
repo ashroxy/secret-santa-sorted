@@ -12,6 +12,7 @@ import {
 import {
   ConflictError,
   NotFoundError,
+  ServiceUnavailableError,
   type ForbiddenNamePair,
   type GroupRecord,
   type GroupRepository,
@@ -186,8 +187,8 @@ export class SecretSantaService {
     if (group.status !== 'OPEN') {
       return { status: 409, body: { error: 'Group has already been drawn.' } };
     }
-    if (input.inviteToken && input.inviteToken !== group.inviteToken) {
-      return { status: 403, body: { error: 'Invalid invite token.' } };
+    if (!input.inviteToken || input.inviteToken !== group.inviteToken) {
+      return { status: 403, body: { error: 'Valid inviteToken is required.' } };
     }
 
     const displayName = input.displayName?.trim();
@@ -462,7 +463,7 @@ export class SecretSantaService {
 
   async initiateDropout(
     groupId: string,
-    input: { participantId?: string }
+    input: { participantId?: string; adminToken?: string; signature?: string }
   ): Promise<ApiResponse> {
     const dropoutId = input.participantId?.trim();
     if (!dropoutId) return { status: 400, body: { error: 'participantId is required.' } };
@@ -471,6 +472,32 @@ export class SecretSantaService {
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
     if (group.status !== 'DRAWN') {
       return { status: 409, body: { error: 'Group must be in DRAWN state.' } };
+    }
+
+    const target = await this.repo.getParticipant(groupId, dropoutId);
+    if (!target) return { status: 404, body: { error: 'Participant not found.' } };
+
+    const isAdmin = Boolean(input.adminToken && input.adminToken === group.adminToken);
+    const hasValidSig = input.signature
+      ? await verifySignature(
+          target.signPublicKey,
+          `DROPOUT_INITIATE|${groupId}|${dropoutId}`,
+          input.signature
+        )
+      : false;
+    if (!isAdmin && !hasValidSig) {
+      return {
+        status: 403,
+        body: { error: 'Dropout requires organizer adminToken or participant ECDSA signature.' },
+      };
+    }
+
+    const handoffs = await this.repo.listHandoffs(groupId);
+    if (handoffs.some((h) => h.state === 'PENDING_CLAIM' || h.state === 'CLAIMED')) {
+      return {
+        status: 409,
+        body: { error: 'Another dropout handoff is already in progress.' },
+      };
     }
 
     const participants = await this.repo.listParticipants(groupId);
@@ -575,6 +602,15 @@ export class SecretSantaService {
 
     const predecessor = await this.repo.getParticipant(groupId, predecessorId);
     if (!predecessor) return { status: 404, body: { error: 'Predecessor not found.' } };
+    if (predecessor.status !== 'ACTIVE') {
+      return { status: 409, body: { error: 'Predecessor is not active.' } };
+    }
+    if (predecessorEdgeVersion !== predecessor.envelopeVersion) {
+      return {
+        status: 409,
+        body: { error: 'Predecessor edge version is stale. Refresh and try again.' },
+      };
+    }
 
     const claimMsg = `HANDOFF_CLAIM|${groupId}|${dropoutId}|${predecessorId}|${predecessorEdgeVersion}`;
     const validSig = await verifySignature(predecessor.signPublicKey, claimMsg, signature);

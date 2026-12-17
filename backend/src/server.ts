@@ -72,7 +72,8 @@ app.post('/groups/:id/redraw', async (req, res, next) => {
 
 app.post('/groups/:id/dropout/initiate', async (req, res, next) => {
   try {
-    const result = await service.initiateDropout(req.params.id, req.body);
+    const adminToken = req.header('x-admin-token') ?? req.body?.adminToken;
+    const result = await service.initiateDropout(req.params.id, { ...req.body, adminToken });
     res.status(result.status).json(result.body);
   } catch (err) {
     next(err);
@@ -123,6 +124,15 @@ app.get('/groups/:id/audit', async (req, res, next) => {
   } catch (err) {
     next(err);
   }
+});
+
+app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (err instanceof SyntaxError && 'status' in err && (err as { status: number }).status === 400) {
+    res.status(400).json({ error: 'Invalid JSON request body.' });
+    return;
+  }
+  console.error('Unhandled server error:', err);
+  res.status(500).json({ error: 'Internal server error.' });
 });
 
 const port = Number(process.env.PORT ?? 3001);

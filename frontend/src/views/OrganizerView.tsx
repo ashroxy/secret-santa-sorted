@@ -90,7 +90,7 @@ export function OrganizerView({
   async function handleInitiateDropout(participantId: string) {
     setError(null);
     try {
-      await api.initiateDropout(groupId, participantId);
+      await api.initiateDropout(groupId, participantId, { adminToken });
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to initiate dropout.');

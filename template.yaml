@@ -109,12 +109,15 @@ Resources:
       BuildMethod: esbuild
       BuildProperties:
         Minify: true
-        Target: node20
+        Target: es2022
+        Format: esm
+        OutExtension:
+          - .js=.mjs
         Sourcemap: true
         EntryPoints:
-          - src/lambda.ts
+          - backend/src/lambda.ts
     Properties:
-      CodeUri: backend/
+      CodeUri: .
       Handler: lambda.handler
       Policies:
         - DynamoDBCrudPolicy:

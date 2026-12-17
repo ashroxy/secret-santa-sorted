@@ -76,6 +76,52 @@ export class NotFoundError extends Error {
   }
 }
 
+export class ServiceUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ServiceUnavailableError';
+  }
+}
+
+interface AwsDynamoError extends Error {
+  name: string;
+  CancellationReasons?: Array<{ Code?: string; Message?: string }>;
+}
+
+export function isConditionalTransactionConflict(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const err = error as AwsDynamoError;
+  if (err.name !== 'TransactionCanceledException') return false;
+  if (!Array.isArray(err.CancellationReasons) || err.CancellationReasons.length === 0) {
+    return false;
+  }
+  const codes = err.CancellationReasons.map((r) => r.Code).filter(
+    (c): c is string => typeof c === 'string'
+  );
+  return (
+    codes.includes('ConditionalCheckFailed') &&
+    codes.every((c) => c === 'None' || c === 'ConditionalCheckFailed')
+  );
+}
+
+export function wrapDynamoError(error: unknown): never {
+  if (error instanceof Error && error.name === 'ConditionalCheckFailedException') {
+    throw new ConflictError('The resource state changed concurrently.');
+  }
+  if (isConditionalTransactionConflict(error)) {
+    throw new ConflictError('The room state changed before this operation completed.');
+  }
+  if (
+    error instanceof Error &&
+    (error.name === 'ProvisionedThroughputExceededException' ||
+      error.name === 'ThrottlingException' ||
+      error.name === 'RequestLimitExceeded')
+  ) {
+    throw new ServiceUnavailableError('Temporary database contention. Retry shortly.');
+  }
+  throw error;
+}
+
 export interface GroupRepository {
   createGroup(group: GroupRecord, initialAudit: AuditEvent): Promise<void>;
   getGroup(groupId: string): Promise<GroupRecord | null>;
@@ -428,27 +474,31 @@ export class DynamoRepository implements GroupRepository {
   }
 
   async createGroup(group: GroupRecord, initialAudit: AuditEvent): Promise<void> {
-    await this.doc.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: this.groupsTable,
-              Item: group,
-              ConditionExpression: 'attribute_not_exists(groupId)',
+    try {
+      await this.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.groupsTable,
+                Item: group,
+                ConditionExpression: 'attribute_not_exists(groupId)',
+              },
             },
-          },
-          {
-            Put: {
-              TableName: this.auditTable,
-              Item: { groupId: group.groupId, ...initialAudit },
-              ConditionExpression: 'attribute_not_exists(#seq)',
-              ExpressionAttributeNames: { '#seq': 'sequence' },
+            {
+              Put: {
+                TableName: this.auditTable,
+                Item: { groupId: group.groupId, ...initialAudit },
+                ConditionExpression: 'attribute_not_exists(#seq)',
+                ExpressionAttributeNames: { '#seq': 'sequence' },
+              },
             },
-          },
-        ],
-      })
-    );
+          ],
+        })
+      );
+    } catch (err) {
+      wrapDynamoError(err);
+    }
   }
 
   async getGroup(groupId: string): Promise<GroupRecord | null> {
@@ -461,44 +511,48 @@ export class DynamoRepository implements GroupRepository {
     expectedGroupVersion: number,
     audit: AuditEvent
   ): Promise<void> {
-    await this.doc.send(
-      new TransactWriteCommand({
-        TransactItems: [
-          {
-            Put: {
-              TableName: this.participantsTable,
-              Item: participant,
-              ConditionExpression: 'attribute_not_exists(participantId)',
-            },
-          },
-          {
-            Update: {
-              TableName: this.groupsTable,
-              Key: { groupId: participant.groupId },
-              UpdateExpression:
-                'SET auditHeadHash = :ah, auditSequence = :asq, version = :nv',
-              ConditionExpression: '#status = :open AND version = :ev',
-              ExpressionAttributeNames: { '#status': 'status' },
-              ExpressionAttributeValues: {
-                ':open': 'OPEN',
-                ':ev': expectedGroupVersion,
-                ':nv': expectedGroupVersion + 1,
-                ':ah': audit.eventHash,
-                ':asq': audit.sequence,
+    try {
+      await this.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.participantsTable,
+                Item: participant,
+                ConditionExpression: 'attribute_not_exists(participantId)',
               },
             },
-          },
-          {
-            Put: {
-              TableName: this.auditTable,
-              Item: { groupId: participant.groupId, ...audit },
-              ConditionExpression: 'attribute_not_exists(#seq)',
-              ExpressionAttributeNames: { '#seq': 'sequence' },
+            {
+              Update: {
+                TableName: this.groupsTable,
+                Key: { groupId: participant.groupId },
+                UpdateExpression:
+                  'SET auditHeadHash = :ah, auditSequence = :asq, version = :nv',
+                ConditionExpression: '#status = :open AND version = :ev',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: {
+                  ':open': 'OPEN',
+                  ':ev': expectedGroupVersion,
+                  ':nv': expectedGroupVersion + 1,
+                  ':ah': audit.eventHash,
+                  ':asq': audit.sequence,
+                },
+              },
             },
-          },
-        ],
-      })
-    );
+            {
+              Put: {
+                TableName: this.auditTable,
+                Item: { groupId: participant.groupId, ...audit },
+                ConditionExpression: 'attribute_not_exists(#seq)',
+                ExpressionAttributeNames: { '#seq': 'sequence' },
+              },
+            },
+          ],
+        })
+      );
+    } catch (err) {
+      wrapDynamoError(err);
+    }
   }
 
   async listParticipants(groupId: string): Promise<ParticipantRecord[]> {
@@ -859,11 +913,14 @@ export class DynamoRepository implements GroupRepository {
               Key: { groupId: params.groupId, participantId: params.predecessorId },
               UpdateExpression:
                 'SET encryptedEnvelope = :env, envelopeVersion = envelopeVersion + :one',
-              ConditionExpression: 'envelopeVersion = :expectedEdgeVer',
+              ConditionExpression:
+                'attribute_exists(envelopeVersion) AND envelopeVersion = :expectedEdgeVer AND #status = :active',
+              ExpressionAttributeNames: { '#status': 'status' },
               ExpressionAttributeValues: {
                 ':env': params.newEncryptedEnvelope,
                 ':one': 1,
                 ':expectedEdgeVer': params.expectedPredecessorEdgeVersion,
+                ':active': 'ACTIVE',
               },
             },
           },

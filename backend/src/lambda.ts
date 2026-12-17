@@ -21,7 +21,14 @@ function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
 export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
   const method = event.requestContext.http.method;
   const path = event.rawPath;
-  const body = event.body ? JSON.parse(event.body) : {};
+  let body: Record<string, unknown> = {};
+  if (event.body) {
+    try {
+      body = JSON.parse(event.body);
+    } catch {
+      return json(400, { error: 'Invalid JSON request body.' });
+    }
+  }
 
   try {
     if (method === 'POST' && path === '/groups') {
@@ -43,27 +50,28 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
 
     const drawMatch = path.match(/^\/groups\/([^/]+)\/draw$/);
     if (method === 'POST' && drawMatch) {
-      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const adminToken = event.headers?.['x-admin-token'] ?? (body.adminToken as string | undefined);
       const res = await service.drawGroup(drawMatch[1], { ...body, adminToken });
       return json(res.status, res.body);
     }
 
     const redrawMatch = path.match(/^\/groups\/([^/]+)\/redraw$/);
     if (method === 'POST' && redrawMatch) {
-      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const adminToken = event.headers?.['x-admin-token'] ?? (body.adminToken as string | undefined);
       const res = await service.redrawGroup(redrawMatch[1], { adminToken });
       return json(res.status, res.body);
     }
 
     const initDropMatch = path.match(/^\/groups\/([^/]+)\/dropout\/initiate$/);
     if (method === 'POST' && initDropMatch) {
-      const res = await service.initiateDropout(initDropMatch[1], body);
+      const adminToken = event.headers?.['x-admin-token'] ?? (body.adminToken as string | undefined);
+      const res = await service.initiateDropout(initDropMatch[1], { ...body, adminToken });
       return json(res.status, res.body);
     }
 
     const blockDropMatch = path.match(/^\/groups\/([^/]+)\/dropout\/block$/);
     if (method === 'POST' && blockDropMatch) {
-      const adminToken = event.headers?.['x-admin-token'] ?? body.adminToken;
+      const adminToken = event.headers?.['x-admin-token'] ?? (body.adminToken as string | undefined);
       const res = await service.blockDropout(blockDropMatch[1], { ...body, adminToken });
       return json(res.status, res.body);
     }
