@@ -1,0 +1,167 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  verifyAuditChain,
+  type AuditEvent,
+  type AuditVerificationResult,
+  type EncryptedEnvelope,
+} from '@sss/core';
+import { ShieldAlert, ShieldCheck, RefreshCw } from 'lucide-react';
+import { api, type GroupParticipantSummary } from '../api';
+
+interface ProtocolInspectorProps {
+  groupId: string;
+  activeEnvelopeBase64?: string | null;
+}
+
+function parseEnvelopePreview(base64?: string | null): EncryptedEnvelope | null {
+  if (!base64) return null;
+  try {
+    return JSON.parse(atob(base64)) as EncryptedEnvelope;
+  } catch {
+    return null;
+  }
+}
+
+export function ProtocolInspector({ groupId, activeEnvelopeBase64 }: ProtocolInspectorProps) {
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [participants, setParticipants] = useState<GroupParticipantSummary[]>([]);
+  const [verification, setVerification] = useState<AuditVerificationResult | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const load = useCallback(async () => {
+    try {
+      const [auditRes, groupRes] = await Promise.all([
+        api.getAuditLog(groupId),
+        api.getGroup(groupId),
+      ]);
+      setEvents(auditRes.events);
+      setParticipants(groupRes.participants);
+
+      const pubKeys: Record<string, string> = {};
+      for (const p of groupRes.participants) {
+        pubKeys[p.participantId] = p.signPublicKey;
+      }
+      const check = await verifyAuditChain(auditRes.events, pubKeys);
+      setVerification(check);
+    } catch {
+      // Keep last known inspector state if polling fails transiently
+    } finally {
+      setLoading(false);
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const envelopePreview = parseEnvelopePreview(activeEnvelopeBase64);
+
+  return (
+    <aside
+      aria-label="Protocol and Trust Inspector"
+      className="space-y-4 rounded-lg border border-[#e5e2dc] bg-white p-5"
+    >
+      <div className="flex items-center justify-between border-b border-[#e5e2dc] pb-3">
+        <div>
+          <h2 className="text-sm font-semibold text-[#111827]">Protocol & Trust Inspector</h2>
+          <p className="text-xs text-[#6b7280]">Server holds zero graph decryption keys</p>
+        </div>
+        <button
+          type="button"
+          onClick={load}
+          aria-label="Refresh inspector"
+          className="rounded border border-[#d1cdc4] p-1.5 text-[#374151] hover:bg-[#f3f0ea]"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+        </button>
+      </div>
+
+      <div className="rounded border border-[#e5e2dc] bg-[#faf8f5] p-3 text-xs">
+        <p className="font-medium text-[#111827]">Trust Boundary</p>
+        <div className="mt-2 space-y-1.5">
+          <div className="flex items-center justify-between">
+            <span className="text-[#4b5563]">Browser Key Vault</span>
+            <span className="font-mono text-[11px] text-[#14532d]">RSA-OAEP + ECDSA PrivKeys</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#4b5563]">AWS Lambda / DynamoDB</span>
+            <span className="font-mono text-[11px] text-[#991b1b]">Ciphertext + Hashes Only</span>
+          </div>
+        </div>
+      </div>
+
+      {envelopePreview && (
+        <div className="rounded border border-[#e5e2dc] bg-[#faf8f5] p-3 text-xs">
+          <p className="font-medium text-[#111827]">Ciphertext Envelope Anatomy</p>
+          <dl className="mt-2 space-y-1 font-mono text-[11px] text-[#4b5563]">
+            <div className="flex justify-between gap-2">
+              <dt>alg:</dt>
+              <dd className="truncate">{envelopePreview.alg}</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>aadHash:</dt>
+              <dd className="truncate">{envelopePreview.aadHash.slice(0, 16)}…</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>cipherHash:</dt>
+              <dd className="truncate">{envelopePreview.cipherHash.slice(0, 16)}…</dd>
+            </div>
+            <div className="flex justify-between gap-2">
+              <dt>iv:</dt>
+              <dd className="truncate">{envelopePreview.iv}</dd>
+            </div>
+          </dl>
+        </div>
+      )}
+
+      <div>
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-medium text-[#111827]">
+            SHA-256 Audit Chain ({events.length})
+          </span>
+          {verification && (
+            <span
+              className={`inline-flex items-center gap-1 font-mono text-[11px] font-medium ${
+                verification.valid ? 'text-[#14532d]' : 'text-[#991b1b]'
+              }`}
+            >
+              {verification.valid ? (
+                <ShieldCheck className="h-3.5 w-3.5" />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5" />
+              )}
+              {verification.valid ? `Verified (${verification.checkedCount})` : 'Tampered'}
+            </span>
+          )}
+        </div>
+
+        {loading ? (
+          <p className="mt-2 text-xs text-[#6b7280]">Verifying hash chain...</p>
+        ) : (
+          <ol className="mt-2 max-h-64 space-y-2 overflow-y-auto pr-1">
+            {events.map((ev) => {
+              const actorName =
+                participants.find((p) => p.participantId === ev.actorId)?.displayName ?? ev.actorId;
+              return (
+                <li
+                  key={ev.sequence}
+                  className="rounded border border-[#e5e2dc] bg-[#faf8f5] p-2 text-[11px]"
+                >
+                  <div className="flex items-center justify-between font-medium text-[#111827]">
+                    <span>
+                      #{ev.sequence} {ev.eventType}
+                    </span>
+                    <span className="font-mono text-[#6b7280]">{actorName}</span>
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-[#6b7280]">
+                    hash: {ev.eventHash.slice(0, 18)}…
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </div>
+    </aside>
+  );
+}

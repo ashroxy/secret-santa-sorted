@@ -1,0 +1,121 @@
+import cors from 'cors';
+import express from 'express';
+import { SecretSantaService } from './handlers.js';
+import { DynamoRepository, MemoryRepository } from './repository.js';
+
+const useDynamo = Boolean(process.env.GROUPS_TABLE && process.env.PARTICIPANTS_TABLE);
+const repo = useDynamo
+  ? new DynamoRepository(
+      process.env.GROUPS_TABLE!,
+      process.env.PARTICIPANTS_TABLE!,
+      process.env.HANDOFFS_TABLE ?? 'Handoffs',
+      process.env.AUDIT_TABLE ?? 'AuditLog'
+    )
+  : new MemoryRepository();
+
+const service = new SecretSantaService(repo);
+const app = express();
+
+app.use(cors());
+app.use(express.json());
+
+app.get('/health', (_req, res) => {
+  res.json({ ok: true, storage: useDynamo ? 'dynamodb' : 'memory' });
+});
+
+app.post('/groups', async (req, res, next) => {
+  try {
+    const result = await service.createGroup(req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/groups/:id', async (req, res, next) => {
+  try {
+    const result = await service.getGroup(req.params.id);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/join', async (req, res, next) => {
+  try {
+    const result = await service.joinGroup(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/draw', async (req, res, next) => {
+  try {
+    const result = await service.drawGroup(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/dropout/initiate', async (req, res, next) => {
+  try {
+    const result = await service.initiateDropout(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/dropout/block', async (req, res, next) => {
+  try {
+    const result = await service.blockDropout(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/handoff/claim', async (req, res, next) => {
+  try {
+    const result = await service.claimHandoff(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post('/groups/:id/handoff/fulfill', async (req, res, next) => {
+  try {
+    const result = await service.fulfillHandoff(req.params.id, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/groups/:id/envelope/:participantId', async (req, res, next) => {
+  try {
+    const result = await service.getEnvelope(req.params.id, req.params.participantId);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.get('/groups/:id/audit', async (req, res, next) => {
+  try {
+    const result = await service.getAuditLog(req.params.id);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+const port = Number(process.env.PORT ?? 3001);
+app.listen(port, () => {
+  console.log(
+    `Secret Santa API listening on http://localhost:${port} (${useDynamo ? 'DynamoDB' : 'Memory'})`
+  );
+});

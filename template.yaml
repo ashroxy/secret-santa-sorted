@@ -1,0 +1,189 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Secret Santa, Sorted — Zero-Server-Knowledge Blind Gift Exchange (ap-south-1 Free Tier)
+
+Parameters:
+  CorsOrigin:
+    Type: String
+    Default: '*'
+    Description: Allowed CORS origin (e.g. Amplify frontend URL)
+
+Globals:
+  Function:
+    Runtime: nodejs20.x
+    Timeout: 10
+    MemorySize: 256
+    Architectures:
+      - arm64
+    Environment:
+      Variables:
+        GROUPS_TABLE: !Ref GroupsTable
+        PARTICIPANTS_TABLE: !Ref ParticipantsTable
+        HANDOFFS_TABLE: !Ref HandoffsTable
+        AUDIT_TABLE: !Ref AuditTable
+
+Resources:
+  SecretSantaApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref CorsOrigin
+        AllowMethods:
+          - GET
+          - POST
+          - OPTIONS
+        AllowHeaders:
+          - Content-Type
+          - Authorization
+
+  GroupsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      AttributeDefinitions:
+        - AttributeName: groupId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groupId
+          KeyType: HASH
+
+  ParticipantsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_AND_OLD_IMAGES
+      AttributeDefinitions:
+        - AttributeName: groupId
+          AttributeType: S
+        - AttributeName: participantId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groupId
+          KeyType: HASH
+        - AttributeName: participantId
+          KeyType: RANGE
+
+  HandoffsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: groupId
+          AttributeType: S
+        - AttributeName: dropoutId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: groupId
+          KeyType: HASH
+        - AttributeName: dropoutId
+          KeyType: RANGE
+
+  AuditTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      StreamSpecification:
+        StreamViewType: NEW_IMAGE
+      AttributeDefinitions:
+        - AttributeName: groupId
+          AttributeType: S
+        - AttributeName: sequence
+          AttributeType: N
+      KeySchema:
+        - AttributeName: groupId
+          KeyType: HASH
+        - AttributeName: sequence
+          KeyType: RANGE
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/dist/
+      Handler: lambda.handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GroupsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ParticipantsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref HandoffsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditTable
+      Events:
+        CreateGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups
+            Method: POST
+        GetGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}
+            Method: GET
+        JoinGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/join
+            Method: POST
+        DrawGroup:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/draw
+            Method: POST
+        InitiateDropout:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/dropout/initiate
+            Method: POST
+        BlockDropout:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/dropout/block
+            Method: POST
+        ClaimHandoff:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/handoff/claim
+            Method: POST
+        FulfillHandoff:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/handoff/fulfill
+            Method: POST
+        GetEnvelope:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/envelope/{participantId}
+            Method: GET
+        GetAudit:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/audit
+            Method: GET
+
+Outputs:
+  ApiUrl:
+    Description: HTTP API endpoint URL
+    Value: !Sub 'https://${SecretSantaApi}.execute-api.${AWS::Region}.amazonaws.com'
+  GroupsTableName:
+    Value: !Ref GroupsTable
+  ParticipantsTableName:
+    Value: !Ref ParticipantsTable
+  HandoffsTableName:
+    Value: !Ref HandoffsTable
+  AuditTableName:
+    Value: !Ref AuditTable

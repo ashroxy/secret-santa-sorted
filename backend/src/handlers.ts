@@ -1,0 +1,625 @@
+import {
+  GENESIS_HASH,
+  SolverError,
+  computeAuditEventHash,
+  encryptEnvelope,
+  sha256Hex,
+  solveAssignments,
+  verifySignature,
+  type AuditEvent,
+  type ForbiddenEdge,
+} from '@sss/core';
+import {
+  ConflictError,
+  NotFoundError,
+  type ForbiddenNamePair,
+  type GroupRecord,
+  type GroupRepository,
+} from './repository.js';
+
+export interface ApiResponse {
+  status: number;
+  body: unknown;
+}
+
+function randomId(prefix: string): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(6));
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${hex}`;
+}
+
+async function buildAuditEvent(params: {
+  sequence: number;
+  prevHash: string;
+  eventType: string;
+  actorId: string;
+  payload: unknown;
+  signature?: string;
+}): Promise<AuditEvent> {
+  const createdAt = new Date().toISOString();
+  const payloadHash = await sha256Hex(JSON.stringify(params.payload));
+  const eventHash = await computeAuditEventHash({
+    sequence: params.sequence,
+    eventType: params.eventType,
+    actorId: params.actorId,
+    payloadHash,
+    prevHash: params.prevHash,
+    createdAt,
+  });
+  return {
+    sequence: params.sequence,
+    eventType: params.eventType,
+    actorId: params.actorId,
+    payloadHash,
+    prevHash: params.prevHash,
+    eventHash,
+    signature: params.signature ?? 'system',
+    createdAt,
+  };
+}
+
+export class SecretSantaService {
+  constructor(private repo: GroupRepository) {}
+
+  async createGroup(input: {
+    name?: string;
+    budget?: string;
+    forbiddenPairs?: Array<{ giverName: string; recipientName: string; mutual?: boolean }>;
+  }): Promise<ApiResponse> {
+    const name = input.name?.trim();
+    const budget = input.budget?.trim();
+    if (!name || !budget) {
+      return { status: 400, body: { error: 'Group name and budget are required.' } };
+    }
+
+    const forbiddenNamePairs: ForbiddenNamePair[] = [];
+    for (const pair of input.forbiddenPairs ?? []) {
+      const giverName = pair.giverName?.trim();
+      const recipientName = pair.recipientName?.trim();
+      if (!giverName || !recipientName || giverName.toLowerCase() === recipientName.toLowerCase()) {
+        continue;
+      }
+      forbiddenNamePairs.push({ giverName, recipientName });
+      if (pair.mutual) {
+        forbiddenNamePairs.push({ giverName: recipientName, recipientName: giverName });
+      }
+    }
+
+    const groupId = randomId('grp');
+    const inviteToken = randomId('tok');
+    const createdAt = new Date().toISOString();
+
+    const initialAudit = await buildAuditEvent({
+      sequence: 1,
+      prevHash: GENESIS_HASH,
+      eventType: 'ROOM_CREATED',
+      actorId: 'system',
+      payload: { groupId, name, budget, forbiddenCount: forbiddenNamePairs.length },
+    });
+
+    const group: GroupRecord = {
+      groupId,
+      name,
+      budget,
+      inviteToken,
+      forbiddenPairs: [],
+      forbiddenNamePairs,
+      status: 'OPEN',
+      auditHeadHash: initialAudit.eventHash,
+      auditSequence: 1,
+      createdAt,
+      version: 1,
+    };
+
+    await this.repo.createGroup(group, initialAudit);
+
+    return {
+      status: 201,
+      body: {
+        groupId,
+        name,
+        budget,
+        inviteToken,
+        status: 'OPEN',
+        forbiddenNamePairs,
+        auditHeadHash: initialAudit.eventHash,
+        createdAt,
+      },
+    };
+  }
+
+  async getGroup(groupId: string): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) {
+      return { status: 404, body: { error: 'Group not found.' } };
+    }
+    const [participants, handoffs] = await Promise.all([
+      this.repo.listParticipants(groupId),
+      this.repo.listHandoffs(groupId),
+    ]);
+
+    return {
+      status: 200,
+      body: {
+        groupId: group.groupId,
+        name: group.name,
+        budget: group.budget,
+        status: group.status,
+        forbiddenNamePairs: group.forbiddenNamePairs,
+        rosterHash: group.rosterHash,
+        forbiddenHash: group.forbiddenHash,
+        auditHeadHash: group.auditHeadHash,
+        auditSequence: group.auditSequence,
+        createdAt: group.createdAt,
+        drawnAt: group.drawnAt,
+        version: group.version,
+        participants: participants.map((p) => ({
+          participantId: p.participantId,
+          displayName: p.displayName,
+          status: p.status,
+          encPublicKey: p.encPublicKey,
+          signPublicKey: p.signPublicKey,
+          hasEnvelope: p.encryptedEnvelope !== null,
+          envelopeVersion: p.envelopeVersion,
+          joinedAt: p.joinedAt,
+        })),
+        handoffs,
+      },
+    };
+  }
+
+  async joinGroup(
+    groupId: string,
+    input: {
+      inviteToken?: string;
+      displayName?: string;
+      wishlist?: string;
+      encPublicKey?: string;
+      signPublicKey?: string;
+    }
+  ): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (group.status !== 'OPEN') {
+      return { status: 409, body: { error: 'Group has already been drawn.' } };
+    }
+    if (input.inviteToken && input.inviteToken !== group.inviteToken) {
+      return { status: 403, body: { error: 'Invalid invite token.' } };
+    }
+
+    const displayName = input.displayName?.trim();
+    const wishlist = input.wishlist?.trim() ?? '';
+    const encPublicKey = input.encPublicKey?.trim();
+    const signPublicKey = input.signPublicKey?.trim();
+    if (!displayName || !encPublicKey || !signPublicKey) {
+      return {
+        status: 400,
+        body: { error: 'displayName, encPublicKey, and signPublicKey are required.' },
+      };
+    }
+
+    const existing = await this.repo.listParticipants(groupId);
+    if (existing.some((p) => p.displayName.toLowerCase() === displayName.toLowerCase())) {
+      return {
+        status: 409,
+        body: { error: `Participant "${displayName}" is already in this group.` },
+      };
+    }
+
+    const participantId = randomId('prt');
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'MEMBER_JOINED',
+      actorId: participantId,
+      payload: { participantId, displayName, encPublicKey },
+    });
+
+    await this.repo.addParticipant(
+      {
+        groupId,
+        participantId,
+        displayName,
+        wishlist,
+        encPublicKey,
+        signPublicKey,
+        encryptedEnvelope: null,
+        envelopeVersion: 0,
+        status: 'ACTIVE',
+        joinedAt: new Date().toISOString(),
+      },
+      group.version,
+      audit
+    );
+
+    return {
+      status: 201,
+      body: {
+        groupId,
+        participantId,
+        displayName,
+        status: 'ACTIVE',
+      },
+    };
+  }
+
+  async drawGroup(
+    groupId: string,
+    input?: { extraForbiddenPairs?: ForbiddenEdge[] }
+  ): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (group.status !== 'OPEN') {
+      return { status: 409, body: { error: 'Group has already been drawn.' } };
+    }
+
+    const participants = (await this.repo.listParticipants(groupId)).filter(
+      (p) => p.status === 'ACTIVE'
+    );
+    const byId = new Map(participants.map((p) => [p.participantId, p]));
+    const byName = new Map(participants.map((p) => [p.displayName.toLowerCase(), p]));
+
+    const forbiddenPairs: ForbiddenEdge[] = [
+      ...group.forbiddenPairs,
+      ...(input?.extraForbiddenPairs ?? []),
+    ];
+    for (const pair of group.forbiddenNamePairs) {
+      const giver = byName.get(pair.giverName.toLowerCase());
+      const recipient = byName.get(pair.recipientName.toLowerCase());
+      if (giver && recipient) {
+        forbiddenPairs.push({
+          giverId: giver.participantId,
+          recipientId: recipient.participantId,
+        });
+      }
+    }
+
+    try {
+      const sortedIds = participants.map((p) => p.participantId).sort();
+      const [rosterHash, forbiddenHash] = await Promise.all([
+        sha256Hex(sortedIds.join(',')),
+        sha256Hex(JSON.stringify(forbiddenPairs)),
+      ]);
+
+      // Solve cycle in memory, encrypt each edge for giver's public key, then discard plaintext immediately
+      const assignments = solveAssignments(sortedIds, forbiddenPairs);
+      const drawnAt = new Date().toISOString();
+
+      const envelopes = await Promise.all(
+        Object.entries(assignments).map(async ([giverId, recipientId]) => {
+          const giver = byId.get(giverId)!;
+          const recipient = byId.get(recipientId)!;
+          const encryptedEnvelope = await encryptEnvelope(
+            giver.encPublicKey,
+            {
+              protocol: 'ss-sorted/v1',
+              roomId: groupId,
+              giverId,
+              recipientId: recipient.participantId,
+              recipientName: recipient.displayName,
+              wishlist: recipient.wishlist,
+              edgeVersion: 1,
+              drawnAt,
+            },
+            { roomId: groupId, giverId, edgeVersion: 1, rosterHash }
+          );
+          return { participantId: giverId, encryptedEnvelope };
+        })
+      );
+
+      const audit = await buildAuditEvent({
+        sequence: group.auditSequence + 1,
+        prevHash: group.auditHeadHash,
+        eventType: 'DRAW_COMPLETED',
+        actorId: 'system',
+        payload: {
+          rosterHash,
+          forbiddenHash,
+          envelopesCount: envelopes.length,
+          drawnAt,
+        },
+      });
+
+      await this.repo.commitDraw({
+        groupId,
+        expectedVersion: group.version,
+        rosterHash,
+        forbiddenHash,
+        drawnAt,
+        envelopes,
+        audit,
+      });
+
+      return {
+        status: 200,
+        body: {
+          groupId,
+          status: 'DRAWN',
+          drawnAt,
+          rosterHash,
+          forbiddenHash,
+          envelopesStored: envelopes.length,
+        },
+      };
+    } catch (err) {
+      if (err instanceof SolverError) {
+        return { status: 422, body: { error: err.message, code: err.code } };
+      }
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async initiateDropout(
+    groupId: string,
+    input: { participantId?: string }
+  ): Promise<ApiResponse> {
+    const dropoutId = input.participantId?.trim();
+    if (!dropoutId) return { status: 400, body: { error: 'participantId is required.' } };
+
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (group.status !== 'DRAWN') {
+      return { status: 409, body: { error: 'Group must be in DRAWN state.' } };
+    }
+
+    const participants = await this.repo.listParticipants(groupId);
+    const activeCount = participants.filter((p) => p.status === 'ACTIVE').length;
+    if (activeCount <= 2) {
+      return {
+        status: 422,
+        body: { error: 'Cannot drop out: at least 2 active participants must remain.' },
+      };
+    }
+
+    const updatedAt = new Date().toISOString();
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'DROPOUT_INITIATED',
+      actorId: dropoutId,
+      payload: { dropoutId, state: 'PENDING_CLAIM' },
+    });
+
+    try {
+      await this.repo.initiateDropout({
+        groupId,
+        expectedGroupVersion: group.version,
+        dropoutId,
+        handoff: {
+          groupId,
+          dropoutId,
+          state: 'PENDING_CLAIM',
+          updatedAt,
+        },
+        audit,
+      });
+      return { status: 200, body: { groupId, dropoutId, state: 'PENDING_CLAIM' } };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async blockDropout(
+    groupId: string,
+    input: { dropoutId?: string; reason?: string }
+  ): Promise<ApiResponse> {
+    const dropoutId = input.dropoutId?.trim();
+    const reason =
+      input.reason?.trim() || 'Dropped participant is offline; no recovery key exists on server.';
+    if (!dropoutId) return { status: 400, body: { error: 'dropoutId is required.' } };
+
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+
+    const updatedAt = new Date().toISOString();
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'REPAIR_BLOCKED',
+      actorId: 'system',
+      payload: { dropoutId, reason },
+    });
+
+    try {
+      await this.repo.blockDropout({
+        groupId,
+        expectedGroupVersion: group.version,
+        dropoutId,
+        reason,
+        updatedAt,
+        audit,
+      });
+      return { status: 200, body: { groupId, dropoutId, state: 'BLOCKED', status: 'REPAIR_BLOCKED', reason } };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async claimHandoff(
+    groupId: string,
+    input: {
+      dropoutId?: string;
+      predecessorId?: string;
+      predecessorEdgeVersion?: number;
+      signature?: string;
+    }
+  ): Promise<ApiResponse> {
+    const { dropoutId, predecessorId, predecessorEdgeVersion, signature } = input;
+    if (!dropoutId || !predecessorId || !predecessorEdgeVersion || !signature) {
+      return {
+        status: 400,
+        body: { error: 'dropoutId, predecessorId, predecessorEdgeVersion, and signature are required.' },
+      };
+    }
+
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+
+    const predecessor = await this.repo.getParticipant(groupId, predecessorId);
+    if (!predecessor) return { status: 404, body: { error: 'Predecessor not found.' } };
+
+    const claimMsg = `HANDOFF_CLAIM|${groupId}|${dropoutId}|${predecessorId}|${predecessorEdgeVersion}`;
+    const validSig = await verifySignature(predecessor.signPublicKey, claimMsg, signature);
+    if (!validSig) {
+      return { status: 403, body: { error: 'Invalid ECDSA signature on HANDOFF_CLAIM.' } };
+    }
+
+    const updatedAt = new Date().toISOString();
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'HANDOFF_CLAIMED',
+      actorId: predecessorId,
+      payload: { dropoutId, predecessorId, predecessorEdgeVersion },
+      signature,
+    });
+
+    try {
+      await this.repo.claimHandoff({
+        groupId,
+        expectedGroupVersion: group.version,
+        dropoutId,
+        predecessorId,
+        predecessorEncPublicKey: predecessor.encPublicKey,
+        predecessorEdgeVersion,
+        claimSignature: signature,
+        updatedAt,
+        audit,
+      });
+      return { status: 200, body: { groupId, dropoutId, state: 'CLAIMED', predecessorId } };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async fulfillHandoff(
+    groupId: string,
+    input: {
+      dropoutId?: string;
+      newEncryptedEnvelope?: string;
+      signature?: string;
+      violatedForbiddenPair?: boolean;
+    }
+  ): Promise<ApiResponse> {
+    const { dropoutId, newEncryptedEnvelope, signature, violatedForbiddenPair } = input;
+    if (!dropoutId) return { status: 400, body: { error: 'dropoutId is required.' } };
+
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+
+    const handoff = await this.repo.getHandoff(groupId, dropoutId);
+    if (!handoff || handoff.state !== 'CLAIMED' || !handoff.predecessorId) {
+      return { status: 409, body: { error: 'Handoff must be in CLAIMED state before fulfillment.' } };
+    }
+
+    if (violatedForbiddenPair) {
+      return this.blockDropout(groupId, {
+        dropoutId,
+        reason: 'Splicing A -> C would violate a forbidden pair rule. A fresh redraw is required.',
+      });
+    }
+
+    if (!newEncryptedEnvelope || !signature) {
+      return { status: 400, body: { error: 'newEncryptedEnvelope and signature are required.' } };
+    }
+
+    const dropped = await this.repo.getParticipant(groupId, dropoutId);
+    if (!dropped) return { status: 404, body: { error: 'Dropped participant not found.' } };
+
+    const newCipherHash = await sha256Hex(newEncryptedEnvelope);
+    const fulfillMsg = `HANDOFF_FULFILL|${groupId}|${dropoutId}|${handoff.predecessorId}|${newCipherHash}`;
+    const validSig = await verifySignature(dropped.signPublicKey, fulfillMsg, signature);
+    if (!validSig) {
+      return { status: 403, body: { error: 'Invalid ECDSA signature on HANDOFF_FULFILL.' } };
+    }
+
+    const updatedAt = new Date().toISOString();
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'HANDOFF_ACCEPTED',
+      actorId: dropoutId,
+      payload: {
+        dropoutId,
+        predecessorId: handoff.predecessorId,
+        newCipherHash,
+        rotatedEnvelopesCount: 1,
+      },
+      signature,
+    });
+
+    try {
+      const updatedEnvelopeVersion = await this.repo.fulfillHandoff({
+        groupId,
+        expectedGroupVersion: group.version,
+        dropoutId,
+        predecessorId: handoff.predecessorId,
+        expectedPredecessorEdgeVersion: handoff.predecessorEdgeVersion!,
+        newEncryptedEnvelope,
+        fulfillSignature: signature,
+        updatedAt,
+        audit,
+      });
+      return {
+        status: 200,
+        body: {
+          groupId,
+          dropoutId,
+          affectedGiverId: handoff.predecessorId,
+          rotatedEnvelopesCount: 1,
+          updatedEnvelopeVersion,
+          state: 'ACCEPTED',
+        },
+      };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      if (err instanceof NotFoundError) return { status: 404, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async getEnvelope(groupId: string, participantId: string): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    const participant = await this.repo.getParticipant(groupId, participantId);
+    if (!participant) return { status: 404, body: { error: 'Participant not found.' } };
+
+    return {
+      status: 200,
+      body: {
+        groupId,
+        participantId: participant.participantId,
+        displayName: participant.displayName,
+        status: participant.status,
+        groupStatus: group.status,
+        budget: group.budget,
+        groupName: group.name,
+        rosterHash: group.rosterHash ?? '',
+        envelopeVersion: participant.envelopeVersion,
+        encryptedEnvelope: participant.encryptedEnvelope,
+      },
+    };
+  }
+
+  async getAuditLog(groupId: string): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    const events = await this.repo.listAuditEvents(groupId);
+    return {
+      status: 200,
+      body: {
+        groupId,
+        auditHeadHash: group.auditHeadHash,
+        events,
+      },
+    };
+  }
+}

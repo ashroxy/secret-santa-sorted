@@ -1,0 +1,17 @@
+{
+  "name": "secret-santa-sorted",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "test": "npm test --workspace=@sss/core",
+    "typecheck": "npm run typecheck --workspace=@sss/core",
+    "dev": "concurrently \"npm run dev --workspace=backend\" \"npm run dev --workspace=frontend\"",
+    "build": "npm run build --workspace=@sss/core && npm run build --workspace=backend && npm run build --workspace=frontend"
+  }
+}

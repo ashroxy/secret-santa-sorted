@@ -1,0 +1,91 @@
+import type { APIGatewayProxyEventV2, APIGatewayProxyResultV2 } from 'aws-lambda';
+import { SecretSantaService } from './handlers.js';
+import { DynamoRepository } from './repository.js';
+
+const repo = new DynamoRepository(
+  process.env.GROUPS_TABLE ?? 'Groups',
+  process.env.PARTICIPANTS_TABLE ?? 'Participants',
+  process.env.HANDOFFS_TABLE ?? 'Handoffs',
+  process.env.AUDIT_TABLE ?? 'AuditLog'
+);
+const service = new SecretSantaService(repo);
+
+function json(statusCode: number, body: unknown): APIGatewayProxyResultV2 {
+  return {
+    statusCode,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+}
+
+export async function handler(event: APIGatewayProxyEventV2): Promise<APIGatewayProxyResultV2> {
+  const method = event.requestContext.http.method;
+  const path = event.rawPath;
+  const body = event.body ? JSON.parse(event.body) : {};
+
+  try {
+    if (method === 'POST' && path === '/groups') {
+      const res = await service.createGroup(body);
+      return json(res.status, res.body);
+    }
+
+    const groupMatch = path.match(/^\/groups\/([^/]+)$/);
+    if (method === 'GET' && groupMatch) {
+      const res = await service.getGroup(groupMatch[1]);
+      return json(res.status, res.body);
+    }
+
+    const joinMatch = path.match(/^\/groups\/([^/]+)\/join$/);
+    if (method === 'POST' && joinMatch) {
+      const res = await service.joinGroup(joinMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const drawMatch = path.match(/^\/groups\/([^/]+)\/draw$/);
+    if (method === 'POST' && drawMatch) {
+      const res = await service.drawGroup(drawMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const initDropMatch = path.match(/^\/groups\/([^/]+)\/dropout\/initiate$/);
+    if (method === 'POST' && initDropMatch) {
+      const res = await service.initiateDropout(initDropMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const blockDropMatch = path.match(/^\/groups\/([^/]+)\/dropout\/block$/);
+    if (method === 'POST' && blockDropMatch) {
+      const res = await service.blockDropout(blockDropMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const claimMatch = path.match(/^\/groups\/([^/]+)\/handoff\/claim$/);
+    if (method === 'POST' && claimMatch) {
+      const res = await service.claimHandoff(claimMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const fulfillMatch = path.match(/^\/groups\/([^/]+)\/handoff\/fulfill$/);
+    if (method === 'POST' && fulfillMatch) {
+      const res = await service.fulfillHandoff(fulfillMatch[1], body);
+      return json(res.status, res.body);
+    }
+
+    const envelopeMatch = path.match(/^\/groups\/([^/]+)\/envelope\/([^/]+)$/);
+    if (method === 'GET' && envelopeMatch) {
+      const res = await service.getEnvelope(envelopeMatch[1], envelopeMatch[2]);
+      return json(res.status, res.body);
+    }
+
+    const auditMatch = path.match(/^\/groups\/([^/]+)\/audit$/);
+    if (method === 'GET' && auditMatch) {
+      const res = await service.getAuditLog(auditMatch[1]);
+      return json(res.status, res.body);
+    }
+
+    return json(404, { error: 'Route not found.' });
+  } catch (err) {
+    console.error('Unhandled Lambda error:', err);
+    return json(500, { error: 'Internal server error.' });
+  }
+}
