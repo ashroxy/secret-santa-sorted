@@ -22,3 +22,4 @@ test-results/
 
 *.db
 dynamodb-local-metadata.json
+*.mp4
