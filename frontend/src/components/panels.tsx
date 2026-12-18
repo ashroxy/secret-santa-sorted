@@ -109,10 +109,13 @@ export function InspectorView({
 
     const runVerify = async (): Promise<boolean[]> => {
       if (isReal) {
+        const publicKeysByActor = Object.fromEntries(
+          (realGroup?.participants ?? []).map((p) => [p.participantId, p.signPublicKey])
+        );
         const tamperedEvents: AuditEvent[] = realEvents.map((ev, i) =>
           tamper === i ? { ...ev, payloadHash: `${ev.payloadHash}-tampered` } : ev
         );
-        const res = await verifyAuditChain(tamperedEvents);
+        const res = await verifyAuditChain(tamperedEvents, publicKeysByActor);
         if (res.valid) return tamperedEvents.map(() => true);
         const idx = res.brokenAtSequence !== undefined
           ? tamperedEvents.findIndex((e) => e.sequence === res.brokenAtSequence)
@@ -204,7 +207,11 @@ export function InspectorView({
             )
           }
           title={headline}
-          sub={`${titleName} · ${total} entries · SHA-256 hash chain anchored at genesis`}
+          sub={
+            isReal
+              ? `${titleName} · ${total} entries · SHA-256 hash chain + ECDSA P-256 signatures`
+              : `${titleName} · ${total} entries · SHA-256 hash chain anchored at genesis`
+          }
         />
         <div className="mt-5 flex flex-wrap items-center gap-3">
           <button type="button" onClick={() => setRun((r) => r + 1)} className="btn btn-sm">

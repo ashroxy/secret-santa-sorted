@@ -901,8 +901,7 @@ export class SecretSantaService {
       prevHash: group.auditHeadHash,
       eventType: 'WISHLIST_UPDATED',
       actorId: participantId,
-      payload: { groupId, participantId, wishlistHash },
-      signature: input.signature,
+      payload: { groupId, participantId, wishlistHash, actorSignature: input.signature },
     });
 
     try {

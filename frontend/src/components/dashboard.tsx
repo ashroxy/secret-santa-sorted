@@ -1,16 +1,21 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { Check, CloudDownload, CloudUpload, Eye, EyeOff, Gift, KeyRound, Lock, Mail, RefreshCw, Wrench, X } from "lucide-react";
+import { Check, CloudDownload, CloudUpload, Eye, EyeOff, Fingerprint, Gift, KeyRound, Lock, Mail, RefreshCw, ShieldCheck, Wrench, X } from "lucide-react";
 import {
+  base64ToBytes,
   decryptEnvelope,
   encryptEnvelope,
   sha256Hex,
   signData,
   unwrapKeyBundleWithPassphrase,
+  unwrapKeyBundleWithPrf,
   wrapKeyBundleWithPassphrase,
+  wrapKeyBundleWithPrf,
+  type EncryptedEnvelope,
   type EncryptedEnvelopePayload,
   type ParticipantKeyBundle,
 } from "@sss/core";
 import { api, type EnvelopeResponse, type GroupDetailsResponse, type GroupParticipantSummary } from "../api";
+import { createPasskeyPrfSecret, getPasskeyPrfSecret, isWebAuthnAvailable } from "../passkey";
 import { getKeyFingerprint, loadKeyBundle, saveKeyBundle } from "../vault";
 import * as E from "../lib/engine";
 import * as C from "../lib/crypto";
@@ -110,15 +115,66 @@ export function VaultCard({
   };
 
   const restoreFromCloud = async () => {
-    if (!restorePass) return;
     setBusy(true);
     setNote(null);
     try {
       const { wrappedVault } = await api.getVault(groupId, participant.participantId);
-      const restored = await unwrapKeyBundleWithPassphrase(wrappedVault, restorePass);
-      acceptBundle(restored, "Key restored from Cloud Vault. Your envelope opens on this device again.");
-    } catch {
-      setNote({ kind: "warn", text: "Couldn't unlock Cloud Vault — wrong passphrase or no backup saved." });
+      if (wrappedVault.wrapKind === "webauthn-prf") {
+        if (!wrappedVault.credentialId) {
+          throw new Error("Missing Passkey credential ID in Cloud Vault.");
+        }
+        const prfOutput = await getPasskeyPrfSecret(wrappedVault.credentialId);
+        const restored = await unwrapKeyBundleWithPrf(wrappedVault, prfOutput);
+        acceptBundle(restored, "Key unlocked via Passkey hardware PRF. Your envelope opens on this device again.");
+      } else {
+        if (!restorePass) {
+          setNote({ kind: "warn", text: "Enter your passphrase to unlock this Cloud Vault backup." });
+          setBusy(false);
+          return;
+        }
+        const restored = await unwrapKeyBundleWithPassphrase(wrappedVault, restorePass);
+        acceptBundle(restored, "Key restored from Cloud Vault. Your envelope opens on this device again.");
+      }
+    } catch (e) {
+      setNote({
+        kind: "warn",
+        text: e instanceof Error ? e.message : "Couldn't unlock Cloud Vault — wrong passphrase or no backup saved.",
+      });
+    }
+    setBusy(false);
+  };
+
+  const lockWithPasskey = async () => {
+    if (!bundle) return;
+    setBusy(true);
+    setNote(null);
+    try {
+      const vaultId = `${groupId}:${participant.participantId}`;
+      const { credentialIdB64, prfOutput } = await createPasskeyPrfSecret(
+        participant.displayName,
+        participant.participantId
+      );
+      const wrapped = await wrapKeyBundleWithPrf(bundle, prfOutput, credentialIdB64, vaultId);
+      const cipherHash = await sha256Hex(wrapped.aead.ciphertextB64);
+      const signature = await signData(
+        bundle.signPrivateKeyPkcs8,
+        `VAULT_SAVE|${groupId}|${participant.participantId}|${cipherHash}`
+      );
+      await api.saveVault(groupId, {
+        participantId: participant.participantId,
+        wrappedVault: wrapped,
+        signature,
+      });
+      setNote({
+        kind: "ok",
+        text: "Private keys locked with a WebAuthn Passkey (HKDF-SHA-256 + AES-GCM) and saved to Cloud Vault.",
+      });
+      ctx.toast("Passkey Cloud Vault saved");
+    } catch (e) {
+      setNote({
+        kind: "warn",
+        text: e instanceof Error ? e.message : "Passkey PRF is unavailable on this authenticator. Use a passphrase backup.",
+      });
     }
     setBusy(false);
   };
@@ -226,6 +282,17 @@ export function VaultCard({
             {busy ? <Spinner /> : <CloudUpload className="h-3.5 w-3.5" strokeWidth={2.4} />}
             Save encrypted Cloud Vault
           </button>
+          {isWebAuthnAvailable() && (
+            <button
+              type="button"
+              onClick={lockWithPasskey}
+              disabled={!bundle || busy}
+              className="btn btn-sm mt-2.5 w-full"
+            >
+              <Fingerprint className="h-3.5 w-3.5" strokeWidth={2.2} />
+              Lock with Passkey (WebAuthn PRF)
+            </button>
+          )}
           {backup && (
             <div className="item-in mt-4">
               <div className="code max-h-[76px] overflow-y-auto">{backup}</div>
@@ -242,21 +309,21 @@ export function VaultCard({
         <div className="neu-inset px-5 py-5">
           <p className="text-[14.5px] font-bold text-ink">Restore on this device</p>
           <p className="mt-1.5 text-[13.5px] leading-relaxed text-soft">
-            Unlock your Cloud Vault with your passphrase, paste backup text, or import a raw backup key.
+            Unlock your Cloud Vault with your passphrase or Passkey, paste backup text, or import a raw backup key.
           </p>
           <input
             className="field mt-4"
             type="password"
             value={restorePass}
             onChange={(e) => setRestorePass(e.target.value)}
-            placeholder="Passphrase"
+            placeholder="Passphrase (leave blank for Passkey)"
             aria-label="Restore passphrase"
           />
           <div className="mt-3 flex flex-wrap gap-2">
             <button
               type="button"
               onClick={restoreFromCloud}
-              disabled={!restorePass || busy}
+              disabled={busy}
               className="btn btn-sm flex-1"
             >
               <CloudDownload className="h-3.5 w-3.5" strokeWidth={2.4} />
@@ -327,8 +394,19 @@ function MatchTile({
   const [stage, setStage] = useState<"sealed" | "opening" | "open">("sealed");
   const [match, setMatch] = useState<{ recipientName: string; wishlist: string } | null>(null);
   const [errTick, setErrTick] = useState(0);
+  const [showCipher, setShowCipher] = useState(false);
   const hasKey = !!bundle;
   const drawn = group.status !== "OPEN";
+
+  const decodedEnvelope = (() => {
+    if (!env?.encryptedEnvelope) return null;
+    try {
+      const json = new TextDecoder().decode(base64ToBytes(env.encryptedEnvelope));
+      return JSON.parse(json) as EncryptedEnvelope;
+    } catch {
+      return null;
+    }
+  })();
 
   useEffect(() => {
     if (!hasKey) {
@@ -457,7 +535,32 @@ function MatchTile({
         icon={<Gift className="h-5 w-5" strokeWidth={2} />}
         title="My match"
         sub="One envelope, one key. It opens only with this member's key."
+        aside={
+          env?.encryptedEnvelope ? (
+            <button
+              type="button"
+              onClick={() => setShowCipher((s) => !s)}
+              className="btn btn-sm shrink-0"
+              aria-pressed={showCipher}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" strokeWidth={2.2} />
+              {showCipher ? "Hide ciphertext" : "Inspect ciphertext"}
+            </button>
+          ) : undefined
+        }
       />
+      {showCipher && decodedEnvelope && (
+        <div className="neu-inset item-in mt-4 space-y-2 px-4 py-3.5">
+          <p className="label !mb-1">Stored in DynamoDB (unreadable without your private key)</p>
+          <p className="mono text-[11px] text-soft">
+            alg: {decodedEnvelope.alg} · aadHash: {decodedEnvelope.aadHash.slice(0, 18)}…
+          </p>
+          <p className="mono text-[11px] text-soft">
+            cipherHash: {decodedEnvelope.cipherHash.slice(0, 18)}… · iv: {decodedEnvelope.iv}
+          </p>
+          <div className="code max-h-[68px] overflow-y-auto text-[10.5px]">{decodedEnvelope.ciphertext}</div>
+        </div>
+      )}
       {body}
     </div>
   );
