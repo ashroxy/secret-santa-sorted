@@ -271,11 +271,6 @@ export function JoinView({
   const [err, setErr] = useState("");
   const [joined, setJoined] = useState<{ groupId: string; participant: GroupParticipantSummary } | null>(null);
 
-  useEffect(() => {
-    if (!groupId && ctx.session?.groupId) setGroupId(ctx.session.groupId);
-    if (!inviteToken && ctx.session?.inviteToken) setInviteToken(ctx.session.inviteToken);
-  }, [ctx.session?.groupId, ctx.session?.inviteToken, groupId, inviteToken]);
-
   useEffect(() => setErr(""), [groupId, inviteToken, name]);
 
   const group = ctx.group && ctx.group.groupId === groupId.trim() ? ctx.group : null;
@@ -966,33 +961,36 @@ export function OrganizerView({ ctx }: { ctx: Ctx }) {
               {group.status === "OPEN" && <p className="text-[14px] text-soft">Available once the circle is sealed.</p>}
 
               {group.status === "DRAWN" && !activeHandoff && (
-                <div className="grid gap-4 lg:grid-cols-[1fr_1.15fr_auto] lg:items-end">
-                  <Field label="Who dropped out?">
-                    <select className="field" value={dropId} onChange={(e) => setDropId(e.target.value)}>
-                      <option value="">Select a member</option>
-                      {active.map((p) => (
-                        <option key={p.participantId} value={p.participantId}>
-                          {p.displayName}
-                        </option>
-                      ))}
-                    </select>
-                  </Field>
-                  <div>
-                    <span className="label">Can they still confirm?</span>
-                    <Segmented
-                      label="Can the dropped member still confirm?"
-                      value={reach}
-                      onChange={setReach}
-                      options={[
-                        { value: "reachable", label: "Reachable" },
-                        { value: "offline", label: "Unreachable" },
-                      ]}
-                    />
+                <div className="space-y-4">
+                  {!savedAdminToken && keyField}
+                  <div className="grid gap-4 lg:grid-cols-[1fr_1.15fr_auto] lg:items-end">
+                    <Field label="Who dropped out?">
+                      <select className="field" value={dropId} onChange={(e) => setDropId(e.target.value)}>
+                        <option value="">Select a member</option>
+                        {active.map((p) => (
+                          <option key={p.participantId} value={p.participantId}>
+                            {p.displayName}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <div>
+                      <span className="label">Can they still confirm?</span>
+                      <Segmented
+                        label="Can the dropped member still confirm?"
+                        value={reach}
+                        onChange={setReach}
+                        options={[
+                          { value: "reachable", label: "Reachable" },
+                          { value: "offline", label: "Unreachable" },
+                        ]}
+                      />
+                    </div>
+                    <button type="button" onClick={report} disabled={busy || !dropId} className="btn">
+                      {busy ? <Spinner /> : <UserMinus className="h-4 w-4" strokeWidth={2.2} />}
+                      Report dropout
+                    </button>
                   </div>
-                  <button type="button" onClick={report} disabled={busy || !dropId} className="btn">
-                    {busy ? <Spinner /> : <UserMinus className="h-4 w-4" strokeWidth={2.2} />}
-                    Report dropout
-                  </button>
                 </div>
               )}
 

@@ -4,6 +4,8 @@ import {
   SolverError,
   computeAuditEventHash,
   encryptEnvelope,
+  importPublicKey,
+  importSigningPublicKey,
   sha256Hex,
   solveAssignments,
   verifySignature,
@@ -224,6 +226,12 @@ export class SecretSantaService {
       signPublicKey.length > 2048
     ) {
       return { status: 400, body: { error: 'Participant field exceeds maximum allowed length.' } };
+    }
+
+    try {
+      await Promise.all([importPublicKey(encPublicKey), importSigningPublicKey(signPublicKey)]);
+    } catch {
+      return { status: 400, body: { error: 'Invalid encPublicKey or signPublicKey SPKI format.' } };
     }
 
     const existing = await this.repo.listParticipants(groupId);

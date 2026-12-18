@@ -46,6 +46,15 @@ describe('Adversarial Security & Penetration Tests', () => {
       signPublicKey: keys.signPublicKeySpki,
     });
     expect(oversizedWish.status).toBe(400);
+
+    const malformedKey = await service.joinGroup(groupId, {
+      inviteToken,
+      displayName: 'Bob',
+      wishlist: 'Coffee',
+      encPublicKey: 'not-a-valid-spki-key',
+      signPublicKey: keys.signPublicKeySpki,
+    });
+    expect(malformedKey.status).toBe(400);
   });
 
   it('blocks privilege escalation, cross-actor ECDSA replay, and AAD envelope tampering', async () => {
