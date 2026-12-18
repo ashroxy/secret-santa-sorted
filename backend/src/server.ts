@@ -144,6 +144,25 @@ app.get('/groups/:id/vault/:participantId', async (req, res, next) => {
   }
 });
 
+app.patch('/groups/:id/rules', async (req, res, next) => {
+  try {
+    const adminToken = req.header('x-admin-token') ?? req.body?.adminToken;
+    const result = await service.updateRules(req.params.id, { ...req.body, adminToken });
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.patch('/groups/:id/participants/:participantId/wishlist', async (req, res, next) => {
+  try {
+    const result = await service.updateWishlist(req.params.id, req.params.participantId, req.body);
+    res.status(result.status).json(result.body);
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   if (err instanceof SyntaxError && 'status' in err && (err as { status: number }).status === 400) {
     res.status(400).json({ error: 'Invalid JSON request body.' });

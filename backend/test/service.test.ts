@@ -150,4 +150,97 @@ describe('SecretSantaService', () => {
     const verification = await verifyAuditChain(events, pubKeys);
     expect(verification.valid).toBe(true);
   });
+
+  it('supports pre-draw rule updates and ECDSA-signed wishlist updates, locking both after draw', async () => {
+    const repo = new MemoryRepository();
+    const service = new SecretSantaService(repo);
+
+    const created = await service.createGroup({ name: 'Pre-Draw Edits', budget: '₹500' });
+    const { groupId, inviteToken, adminToken } = created.body as {
+      groupId: string;
+      inviteToken: string;
+      adminToken: string;
+    };
+
+    const keys = {
+      Alice: await generateParticipantKeys(),
+      Bob: await generateParticipantKeys(),
+      Carol: await generateParticipantKeys(),
+      Dave: await generateParticipantKeys(),
+    };
+    const ids: Record<string, string> = {};
+    for (const name of ['Alice', 'Bob', 'Carol', 'Dave'] as const) {
+      const joined = await service.joinGroup(groupId, {
+        inviteToken,
+        displayName: name,
+        wishlist: `${name} initial`,
+        encPublicKey: keys[name].encPublicKeySpki,
+        signPublicKey: keys[name].signPublicKeySpki,
+      });
+      ids[name] = (joined.body as { participantId: string }).participantId;
+    }
+
+    const badRule = await service.updateRules(groupId, {
+      adminToken: 'wrong',
+      forbiddenPairs: [{ giverName: 'Alice', recipientName: 'Bob', mutual: true }],
+    });
+    expect(badRule.status).toBe(403);
+
+    const goodRule = await service.updateRules(groupId, {
+      adminToken,
+      forbiddenPairs: [{ giverName: 'Alice', recipientName: 'Bob', mutual: true }],
+    });
+    expect(goodRule.status).toBe(200);
+    expect((goodRule.body as { forbiddenNamePairs: unknown[] }).forbiddenNamePairs).toHaveLength(2);
+
+    const newWish = 'Updated mechanical switches';
+    const badWish = await service.updateWishlist(groupId, ids.Alice, {
+      wishlist: newWish,
+      signature: 'invalid-sig',
+    });
+    expect(badWish.status).toBe(403);
+
+    const wishHash = await sha256Hex(newWish);
+    const wishSig = await signData(
+      keys.Alice.signPrivateKeyPkcs8,
+      `WISHLIST_UPDATE|${groupId}|${ids.Alice}|${wishHash}`
+    );
+    const goodWish = await service.updateWishlist(groupId, ids.Alice, {
+      wishlist: newWish,
+      signature: wishSig,
+    });
+    expect(goodWish.status).toBe(200);
+
+    // Impossible mutual exclusions for 3 people? No, Alice<->Bob leaves Alice->Carol->Bob->Alice (valid!)
+    const drawRes = await service.drawGroup(groupId, { adminToken });
+    expect(drawRes.status).toBe(200);
+    const { rosterHash } = drawRes.body as { rosterHash: string };
+
+    // Post-draw edits must fail with 409
+    const lockedRule = await service.updateRules(groupId, { adminToken, forbiddenPairs: [] });
+    expect(lockedRule.status).toBe(409);
+    const lockedWish = await service.updateWishlist(groupId, ids.Alice, {
+      wishlist: 'Too late',
+      signature: wishSig,
+    });
+    expect(lockedWish.status).toBe(409);
+
+    // Verify Alice's Santa received the updated wishlist
+    for (const giverName of ['Bob', 'Carol', 'Dave'] as const) {
+      const envRes = await service.getEnvelope(groupId, ids[giverName]);
+      const { encryptedEnvelope, envelopeVersion } = envRes.body as {
+        encryptedEnvelope: string;
+        envelopeVersion: number;
+      };
+      const payload = await decryptEnvelope(keys[giverName].encPrivateKeyPkcs8, encryptedEnvelope, {
+        roomId: groupId,
+        giverId: ids[giverName],
+        edgeVersion: envelopeVersion,
+        rosterHash,
+      });
+      if (payload.recipientId === ids.Alice) {
+        expect(payload.wishlist).toBe(newWish);
+      }
+    }
+  });
 });

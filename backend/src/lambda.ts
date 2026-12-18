@@ -112,6 +112,19 @@ export async function handler(event: APIGatewayProxyEventV2): Promise<APIGateway
       return json(res.status, res.body);
     }
 
+    const rulesPatchMatch = path.match(/^\/groups\/([^/]+)\/rules$/);
+    if (method === 'PATCH' && rulesPatchMatch) {
+      const adminToken = event.headers?.['x-admin-token'] ?? (body.adminToken as string | undefined);
+      const res = await service.updateRules(rulesPatchMatch[1], { ...body, adminToken });
+      return json(res.status, res.body);
+    }
+
+    const wishlistPatchMatch = path.match(/^\/groups\/([^/]+)\/participants\/([^/]+)\/wishlist$/);
+    if (method === 'PATCH' && wishlistPatchMatch) {
+      const res = await service.updateWishlist(wishlistPatchMatch[1], wishlistPatchMatch[2], body);
+      return json(res.status, res.body);
+    }
+
     return json(404, { error: 'Route not found.' });
   } catch (err) {
     console.error('Unhandled Lambda error:', err);

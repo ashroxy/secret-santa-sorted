@@ -193,6 +193,19 @@ export interface GroupRepository {
   getHandoff(groupId: string, dropoutId: string): Promise<HandoffRecord | null>;
   listAuditEvents(groupId: string): Promise<AuditEvent[]>;
   saveWrappedVault(groupId: string, participantId: string, wrappedVault: WrappedVaultKey): Promise<void>;
+  updateForbiddenRules(
+    groupId: string,
+    expectedVersion: number,
+    forbiddenNamePairs: Array<{ giverName: string; recipientName: string }>,
+    audit: AuditEvent
+  ): Promise<void>;
+  updateWishlist(
+    groupId: string,
+    participantId: string,
+    expectedGroupVersion: number,
+    wishlist: string,
+    audit: AuditEvent
+  ): Promise<void>;
 }
 
 export class MemoryRepository implements GroupRepository {
@@ -468,6 +481,45 @@ export class MemoryRepository implements GroupRepository {
     const p = this.participants.get(groupId)?.get(participantId);
     if (!p) throw new NotFoundError('Participant not found.');
     p.wrappedVault = wrappedVault;
+  }
+
+  async updateForbiddenRules(
+    groupId: string,
+    expectedVersion: number,
+    forbiddenNamePairs: Array<{ giverName: string; recipientName: string }>,
+    audit: AuditEvent
+  ): Promise<void> {
+    const group = this.groups.get(groupId);
+    if (!group) throw new NotFoundError(`Group ${groupId} not found.`);
+    if (group.status !== 'OPEN' || group.version !== expectedVersion) {
+      throw new ConflictError('Group state changed concurrently.');
+    }
+    group.forbiddenNamePairs = forbiddenNamePairs.map((p) => ({ ...p }));
+    group.auditHeadHash = audit.eventHash;
+    group.auditSequence = audit.sequence;
+    group.version += 1;
+    this.audits.get(groupId)!.push({ ...audit });
+  }
+
+  async updateWishlist(
+    groupId: string,
+    participantId: string,
+    expectedGroupVersion: number,
+    wishlist: string,
+    audit: AuditEvent
+  ): Promise<void> {
+    const group = this.groups.get(groupId);
+    if (!group) throw new NotFoundError(`Group ${groupId} not found.`);
+    if (group.status !== 'OPEN' || group.version !== expectedGroupVersion) {
+      throw new ConflictError('Group state changed concurrently.');
+    }
+    const p = this.participants.get(groupId)?.get(participantId);
+    if (!p) throw new NotFoundError('Participant not found.');
+    p.wishlist = wishlist;
+    group.auditHeadHash = audit.eventHash;
+    group.auditSequence = audit.sequence;
+    group.version += 1;
+    this.audits.get(groupId)!.push({ ...audit });
   }
 }
 
@@ -1010,6 +1062,102 @@ export class DynamoRepository implements GroupRepository {
           UpdateExpression: 'SET wrappedVault = :wv',
           ConditionExpression: 'attribute_exists(participantId)',
           ExpressionAttributeValues: { ':wv': wrappedVault },
+        })
+      );
+    } catch (err) {
+      wrapDynamoError(err);
+    }
+  }
+
+  async updateForbiddenRules(
+    groupId: string,
+    expectedVersion: number,
+    forbiddenNamePairs: Array<{ giverName: string; recipientName: string }>,
+    audit: AuditEvent
+  ): Promise<void> {
+    try {
+      await this.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: this.groupsTable,
+                Key: { groupId },
+                UpdateExpression: 'SET forbiddenNamePairs = :fnp, auditHeadHash = :ah, auditSequence = :asq, version = :nv',
+                ConditionExpression: '#status = :open AND version = :ev',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: {
+                  ':fnp': forbiddenNamePairs,
+                  ':ah': audit.eventHash,
+                  ':asq': audit.sequence,
+                  ':nv': expectedVersion + 1,
+                  ':open': 'OPEN',
+                  ':ev': expectedVersion,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: this.auditTable,
+                Item: { groupId, ...audit },
+                ConditionExpression: 'attribute_not_exists(#seq)',
+                ExpressionAttributeNames: { '#seq': 'sequence' },
+              },
+            },
+          ],
+        })
+      );
+    } catch (err) {
+      wrapDynamoError(err);
+    }
+  }
+
+  async updateWishlist(
+    groupId: string,
+    participantId: string,
+    expectedGroupVersion: number,
+    wishlist: string,
+    audit: AuditEvent
+  ): Promise<void> {
+    try {
+      await this.doc.send(
+        new TransactWriteCommand({
+          TransactItems: [
+            {
+              Update: {
+                TableName: this.participantsTable,
+                Key: { groupId, participantId },
+                UpdateExpression: 'SET wishlist = :wl',
+                ConditionExpression: 'attribute_exists(participantId) AND #pstatus = :active',
+                ExpressionAttributeNames: { '#pstatus': 'status' },
+                ExpressionAttributeValues: { ':wl': wishlist, ':active': 'ACTIVE' },
+              },
+            },
+            {
+              Update: {
+                TableName: this.groupsTable,
+                Key: { groupId },
+                UpdateExpression: 'SET auditHeadHash = :ah, auditSequence = :asq, version = :nv',
+                ConditionExpression: '#status = :open AND version = :ev',
+                ExpressionAttributeNames: { '#status': 'status' },
+                ExpressionAttributeValues: {
+                  ':ah': audit.eventHash,
+                  ':asq': audit.sequence,
+                  ':nv': expectedGroupVersion + 1,
+                  ':open': 'OPEN',
+                  ':ev': expectedGroupVersion,
+                },
+              },
+            },
+            {
+              Put: {
+                TableName: this.auditTable,
+                Item: { groupId, ...audit },
+                ConditionExpression: 'attribute_not_exists(#seq)',
+                ExpressionAttributeNames: { '#seq': 'sequence' },
+              },
+            },
+          ],
         })
       );
     } catch (err) {

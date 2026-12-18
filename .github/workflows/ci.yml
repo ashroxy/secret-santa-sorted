@@ -19,4 +19,5 @@ jobs:
       - run: npm run build --workspace=@sss/core
       - run: npm test --workspace=@sss/core
       - run: npm test --workspace=@sss/backend
+      - run: npm run typecheck --workspace=@sss/frontend
       - run: npm run build

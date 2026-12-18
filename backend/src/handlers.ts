@@ -814,4 +814,103 @@ export class SecretSantaService {
       },
     };
   }
+
+  async updateRules(
+    groupId: string,
+    input: {
+      adminToken?: string;
+      forbiddenPairs?: Array<{ giverName: string; recipientName: string; mutual?: boolean }>;
+    }
+  ): Promise<ApiResponse> {
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (!input.adminToken || input.adminToken !== group.adminToken) {
+      return { status: 403, body: { error: 'Invalid admin token.' } };
+    }
+    if (group.status !== 'OPEN') {
+      return { status: 409, body: { error: 'Rules are locked once the draw has started.' } };
+    }
+
+    const forbiddenNamePairs: ForbiddenNamePair[] = [];
+    const seen = new Set<string>();
+    const addPair = (g: string, r: string) => {
+      const key = `${g.toLowerCase()}->${r.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      forbiddenNamePairs.push({ giverName: g, recipientName: r });
+    };
+
+    for (const pair of input.forbiddenPairs ?? []) {
+      const giverName = pair.giverName?.trim();
+      const recipientName = pair.recipientName?.trim();
+      if (!giverName || !recipientName || giverName.toLowerCase() === recipientName.toLowerCase()) {
+        continue;
+      }
+      addPair(giverName, recipientName);
+      if (pair.mutual) addPair(recipientName, giverName);
+    }
+
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'RULES_UPDATED',
+      actorId: 'organizer',
+      payload: { groupId, forbiddenCount: forbiddenNamePairs.length },
+    });
+
+    try {
+      await this.repo.updateForbiddenRules(groupId, group.version, forbiddenNamePairs, audit);
+      return { status: 200, body: { groupId, forbiddenNamePairs } };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      throw err;
+    }
+  }
+
+  async updateWishlist(
+    groupId: string,
+    participantId: string,
+    input: { wishlist?: string; signature?: string }
+  ): Promise<ApiResponse> {
+    const wishlist = input.wishlist?.trim();
+    if (!wishlist || !input.signature) {
+      return { status: 400, body: { error: 'wishlist and signature are required.' } };
+    }
+
+    const group = await this.repo.getGroup(groupId);
+    if (!group) return { status: 404, body: { error: 'Group not found.' } };
+    if (group.status !== 'OPEN') {
+      return { status: 409, body: { error: 'Wishlists are locked once the draw is sealed.' } };
+    }
+
+    const participant = await this.repo.getParticipant(groupId, participantId);
+    if (!participant) return { status: 404, body: { error: 'Participant not found.' } };
+    if (participant.status !== 'ACTIVE') {
+      return { status: 409, body: { error: 'Only active participants can update their wishlist.' } };
+    }
+
+    const wishlistHash = await sha256Hex(wishlist);
+    const msg = `WISHLIST_UPDATE|${groupId}|${participantId}|${wishlistHash}`;
+    const valid = await verifySignature(participant.signPublicKey, msg, input.signature);
+    if (!valid) {
+      return { status: 403, body: { error: 'Invalid ECDSA signature on WISHLIST_UPDATE.' } };
+    }
+
+    const audit = await buildAuditEvent({
+      sequence: group.auditSequence + 1,
+      prevHash: group.auditHeadHash,
+      eventType: 'WISHLIST_UPDATED',
+      actorId: participantId,
+      payload: { groupId, participantId, wishlistHash },
+      signature: input.signature,
+    });
+
+    try {
+      await this.repo.updateWishlist(groupId, participantId, group.version, wishlist, audit);
+      return { status: 200, body: { groupId, participantId, updated: true } };
+    } catch (err) {
+      if (err instanceof ConflictError) return { status: 409, body: { error: err.message } };
+      throw err;
+    }
+  }
 }

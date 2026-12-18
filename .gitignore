@@ -16,3 +16,6 @@ test-results/
 .agents/
 .gemini/
 .claude/
+
+*.zip
+.playwright-cli/

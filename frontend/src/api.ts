@@ -224,4 +224,28 @@ export const api = {
     request<{ groupId: string; participantId: string; wrappedVault: WrappedVaultKey }>(
       `/groups/${groupId}/vault/${participantId}`
     ),
+
+  updateRules: (
+    groupId: string,
+    adminToken: string,
+    forbiddenPairs: ForbiddenPairInput[]
+  ) =>
+    request<{ groupId: string; forbiddenNamePairs: Array<{ giverName: string; recipientName: string }> }>(
+      `/groups/${groupId}/rules`,
+      {
+        method: 'PATCH',
+        headers: { 'x-admin-token': adminToken },
+        body: JSON.stringify({ adminToken, forbiddenPairs }),
+      }
+    ),
+
+  updateWishlist: (
+    groupId: string,
+    participantId: string,
+    body: { wishlist: string; signature: string }
+  ) =>
+    request<{ groupId: string; participantId: string; updated: boolean }>(
+      `/groups/${groupId}/participants/${participantId}/wishlist`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    ),
 };

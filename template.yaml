@@ -7,6 +7,14 @@ Parameters:
     Type: String
     Default: '*'
     Description: Allowed CORS origin (e.g. Amplify frontend URL)
+  EnablePITR:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: Enable DynamoDB Point-in-Time Recovery (extra storage cost)
+
+Conditions:
+  UsePITR: !Equals [!Ref EnablePITR, 'true']
 
 Globals:
   Function:
@@ -37,6 +45,7 @@ Resources:
         AllowMethods:
           - GET
           - POST
+          - PATCH
           - OPTIONS
         AllowHeaders:
           - Content-Type
@@ -92,7 +101,7 @@ Resources:
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:
-        PointInTimeRecoveryEnabled: true
+        PointInTimeRecoveryEnabled: !If [UsePITR, true, false]
       TimeToLiveSpecification:
         AttributeName: expiresAt
         Enabled: true
@@ -110,7 +119,7 @@ Resources:
       SSESpecification:
         SSEEnabled: true
       PointInTimeRecoverySpecification:
-        PointInTimeRecoveryEnabled: true
+        PointInTimeRecoveryEnabled: !If [UsePITR, true, false]
       AttributeDefinitions:
         - AttributeName: groupId
           AttributeType: S
@@ -284,6 +293,18 @@ Resources:
             ApiId: !Ref SecretSantaApi
             Path: /groups/{id}/vault/{participantId}
             Method: GET
+        UpdateRules:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/rules
+            Method: PATCH
+        UpdateWishlist:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref SecretSantaApi
+            Path: /groups/{id}/participants/{participantId}/wishlist
+            Method: PATCH
 
   WsFunction:
     Type: AWS::Serverless::Function
@@ -352,6 +373,75 @@ Resources:
             FunctionResponseTypes:
               - ReportBatchItemFailures
 
+  SecretSantaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${SecretSantaFunction}'
+      RetentionInDays: 14
+
+  WsLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${WsFunction}'
+      RetentionInDays: 14
+
+  FanoutLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${FanoutFunction}'
+      RetentionInDays: 14
+
+  SecretSantaDashboard:
+    Type: AWS::CloudWatch::Dashboard
+    Properties:
+      DashboardName: !Sub '${AWS::StackName}-observability'
+      DashboardBody: !Sub |
+        {
+          "widgets": [
+            {
+              "type": "metric",
+              "x": 0, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "HTTP API Requests & Errors",
+                "region": "${AWS::Region}",
+                "metrics": [
+                  ["AWS/ApiGateway", "Count", "ApiId", "${SecretSantaApi}", {"stat": "Sum"}],
+                  [".", "4xx", ".", ".", {"stat": "Sum"}],
+                  [".", "5xx", ".", ".", {"stat": "Sum"}]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 12, "y": 0, "width": 12, "height": 6,
+              "properties": {
+                "title": "Lambda Invocations & Errors",
+                "region": "${AWS::Region}",
+                "metrics": [
+                  ["AWS/Lambda", "Invocations", "FunctionName", "${SecretSantaFunction}", {"stat": "Sum"}],
+                  [".", "Errors", ".", ".", {"stat": "Sum"}],
+                  [".", "Invocations", "FunctionName", "${FanoutFunction}", {"stat": "Sum"}],
+                  [".", "Errors", ".", ".", {"stat": "Sum"}]
+                ]
+              }
+            },
+            {
+              "type": "metric",
+              "x": 0, "y": 6, "width": 24, "height": 6,
+              "properties": {
+                "title": "DynamoDB Consumed Capacity",
+                "region": "${AWS::Region}",
+                "metrics": [
+                  ["AWS/DynamoDB", "ConsumedReadCapacityUnits", "TableName", "${GroupsTable}", {"stat": "Sum"}],
+                  [".", "ConsumedWriteCapacityUnits", ".", ".", {"stat": "Sum"}],
+                  [".", "ConsumedReadCapacityUnits", "TableName", "${ParticipantsTable}", {"stat": "Sum"}],
+                  [".", "ConsumedWriteCapacityUnits", ".", ".", {"stat": "Sum"}]
+                ]
+              }
+            }
+          ]
+        }
+
 Outputs:
   ApiUrl:
     Description: HTTP API endpoint URL
@@ -359,6 +449,9 @@ Outputs:
   WsUrl:
     Description: WebSocket API URL
     Value: !Sub 'wss://${SecretSantaWsApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+  DashboardUrl:
+    Description: CloudWatch Observability Dashboard URL
+    Value: !Sub 'https://${AWS::Region}.console.aws.amazon.com/cloudwatch/home?region=${AWS::Region}#dashboards:name=${AWS::StackName}-observability'
   GroupsTableName:
     Value: !Ref GroupsTable
   ParticipantsTableName:
