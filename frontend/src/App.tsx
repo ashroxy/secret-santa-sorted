@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import {
   ArrowRight,
@@ -20,9 +20,14 @@ import {
 import type { AuditEvent } from "@sss/core";
 import { api, type GroupDetailsResponse } from "./api";
 import Intro from "./components/Intro";
-import { DashboardView } from "./components/dashboard";
-import { CreateView, JoinView, OrganizerView } from "./components/organizer";
-import { DemoView, Footer, InspectorView } from "./components/panels";
+import { Footer } from "./components/panels";
+
+const DashboardView = lazy(() => import("./components/dashboard").then((m) => ({ default: m.DashboardView })));
+const CreateView = lazy(() => import("./components/organizer").then((m) => ({ default: m.CreateView })));
+const JoinView = lazy(() => import("./components/organizer").then((m) => ({ default: m.JoinView })));
+const OrganizerView = lazy(() => import("./components/organizer").then((m) => ({ default: m.OrganizerView })));
+const DemoView = lazy(() => import("./components/panels").then((m) => ({ default: m.DemoView })));
+const InspectorView = lazy(() => import("./components/panels").then((m) => ({ default: m.InspectorView })));
 import {
   Banner,
   CircleDial,
@@ -669,29 +674,38 @@ export default function App() {
               </div>
             )}
             <div key={viewKey} className={cn("view", target && "is-out")}>
-              {view === "home" && <HomeView ctx={ctx} />}
-              {view === "create" && <CreateView ctx={ctx} onWipe={wipe} />}
-              {view === "join" && (
-                <JoinView
-                  ctx={ctx}
-                  initialGroupId={urlInvite?.groupId ?? ""}
-                  initialInvite={urlInvite?.inviteToken ?? ""}
-                />
-              )}
-              {view === "organizer" && <OrganizerView ctx={ctx} />}
-              {view === "dashboard" && <DashboardView ctx={ctx} />}
-              {view === "inspector" && (
-                <InspectorView
-                  ctx={showDemoReceipts ? undefined : ctx}
-                  demoCtx={showDemoReceipts ? demoCtx : undefined}
-                  note={
-                    showDemoReceipts
-                      ? "Showing the demo exchange. Create a real exchange and its receipts appear here instead."
-                      : undefined
-                  }
-                />
-              )}
-              {view === "demo" && <DemoView ctx={demoCtx} />}
+              <Suspense
+                fallback={
+                  <div className="flex flex-col items-center py-20 text-center">
+                    <Medallion size={72} fast />
+                    <p className="eyebrow mt-5">Loading view</p>
+                  </div>
+                }
+              >
+                {view === "home" && <HomeView ctx={ctx} />}
+                {view === "create" && <CreateView ctx={ctx} onWipe={wipe} />}
+                {view === "join" && (
+                  <JoinView
+                    ctx={ctx}
+                    initialGroupId={urlInvite?.groupId ?? ""}
+                    initialInvite={urlInvite?.inviteToken ?? ""}
+                  />
+                )}
+                {view === "organizer" && <OrganizerView ctx={ctx} />}
+                {view === "dashboard" && <DashboardView ctx={ctx} />}
+                {view === "inspector" && (
+                  <InspectorView
+                    ctx={showDemoReceipts ? undefined : ctx}
+                    demoCtx={showDemoReceipts ? demoCtx : undefined}
+                    note={
+                      showDemoReceipts
+                        ? "Showing the demo exchange. Create a real exchange and its receipts appear here instead."
+                        : undefined
+                    }
+                  />
+                )}
+                {view === "demo" && <DemoView ctx={demoCtx} />}
+              </Suspense>
             </div>
           </main>
           <Footer hasData={!!group} onWipe={wipe} onInspect={() => go("inspector")} />
