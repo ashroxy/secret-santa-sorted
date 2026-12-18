@@ -532,7 +532,16 @@ export class DynamoRepository implements GroupRepository {
     private handoffsTable: string,
     private auditTable: string
   ) {
-    const client = new DynamoDBClient({});
+    const endpoint = process.env.DYNAMODB_ENDPOINT?.trim();
+    const client = new DynamoDBClient(
+      endpoint
+        ? {
+            endpoint,
+            region: process.env.AWS_REGION || 'ap-south-1',
+            credentials: { accessKeyId: 'local', secretAccessKey: 'local' },
+          }
+        : {}
+    );
     this.doc = DynamoDBDocumentClient.from(client, {
       marshallOptions: { removeUndefinedValues: true },
     });

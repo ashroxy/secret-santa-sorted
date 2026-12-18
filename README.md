@@ -74,6 +74,27 @@ node backend/dist/server.js
 npm run dev --workspace=@sss/frontend
 ```
 
+### Local AWS DynamoDB Mode (No Credit Card Required)
+
+To run against the official **AWS DynamoDB Local** engine (`http://localhost:8000`) instead of in-memory storage:
+
+```powershell
+# 1. Start DynamoDB Local on port 8000 (Java 17+)
+java -D"java.library.path=C:\Users\User\.aws-local\dynamodb-local\DynamoDBLocal_lib" -jar "C:\Users\User\.aws-local\dynamodb-local\DynamoDBLocal.jar" -sharedDb -port 8000
+
+# 2. Create tables & start backend in DynamoDB mode
+$env:DYNAMODB_ENDPOINT="http://localhost:8000"
+$env:GROUPS_TABLE="Groups"; $env:PARTICIPANTS_TABLE="Participants"; $env:HANDOFFS_TABLE="Handoffs"; $env:AUDIT_TABLE="AuditLog"
+node backend/dist/initLocalDynamo.js
+node backend/dist/server.js
+```
+
+Verify unreadable ciphertext rows directly with AWS CLI:
+
+```powershell
+aws dynamodb scan --table-name Participants --endpoint-url http://localhost:8000 --region ap-south-1
+```
+
 ---
 
 ## AWS Deployment (`ap-south-1`)
