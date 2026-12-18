@@ -528,18 +528,18 @@ export default function App() {
     if (!gid) return;
     if (view !== "organizer" && view !== "dashboard" && view !== "inspector") return;
 
-    const wsBase = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+    const envWs = (import.meta.env.VITE_WS_URL as string | undefined)?.trim();
+    const wsBase =
+      envWs || `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}/ws`;
     let ws: WebSocket | null = null;
-    if (wsBase) {
-      try {
-        const sep = wsBase.includes("?") ? "&" : "?";
-        ws = new WebSocket(`${wsBase}${sep}groupId=${encodeURIComponent(gid)}`);
-        ws.onmessage = () => {
-          void refreshGroup(gid);
-        };
-      } catch {
-        ws = null;
-      }
+    try {
+      const sep = wsBase.includes("?") ? "&" : "?";
+      ws = new WebSocket(`${wsBase}${sep}groupId=${encodeURIComponent(gid)}`);
+      ws.onmessage = () => {
+        void refreshGroup(gid);
+      };
+    } catch {
+      ws = null;
     }
 
     const id = window.setInterval(() => {
