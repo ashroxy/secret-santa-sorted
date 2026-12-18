@@ -171,7 +171,12 @@ app.patch('/groups/:id/participants/:participantId/wishlist', async (req, res, n
 });
 
 app.use((err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-  if (err instanceof SyntaxError && 'status' in err && (err as { status: number }).status === 400) {
+  const status = (err as { status?: number })?.status;
+  if (status === 413) {
+    res.status(413).json({ error: 'Request payload too large (max 64kb).' });
+    return;
+  }
+  if (err instanceof SyntaxError && status === 400) {
     res.status(400).json({ error: 'Invalid JSON request body.' });
     return;
   }

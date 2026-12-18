@@ -565,6 +565,7 @@ export function OrganizerView({ ctx }: { ctx: Ctx }) {
     if (!dropId || busy) return;
     const token = savedAdminToken || keyInput.trim();
     if (!token) {
+      setKeyErr((t) => t + 1);
       setRepairNote({ kind: "warn", text: "Organizer control key is required to report a dropout." });
       return;
     }

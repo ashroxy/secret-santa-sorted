@@ -91,16 +91,21 @@ export class SecretSantaService {
     }
 
     const forbiddenNamePairs: ForbiddenNamePair[] = [];
+    const seen = new Set<string>();
+    const addPair = (g: string, r: string) => {
+      const key = `${g.toLowerCase()}->${r.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      forbiddenNamePairs.push({ giverName: g, recipientName: r });
+    };
     for (const pair of input.forbiddenPairs ?? []) {
       const giverName = pair.giverName?.trim();
       const recipientName = pair.recipientName?.trim();
       if (!giverName || !recipientName || giverName.toLowerCase() === recipientName.toLowerCase()) {
         continue;
       }
-      forbiddenNamePairs.push({ giverName, recipientName });
-      if (pair.mutual) {
-        forbiddenNamePairs.push({ giverName: recipientName, recipientName: giverName });
-      }
+      addPair(giverName, recipientName);
+      if (pair.mutual) addPair(recipientName, giverName);
     }
 
     const groupId = randomId('grp');
@@ -235,8 +240,8 @@ export class SecretSantaService {
     }
 
     const existing = await this.repo.listParticipants(groupId);
-    if (existing.length >= 100) {
-      return { status: 409, body: { error: 'Group has reached the maximum of 100 participants.' } };
+    if (existing.length >= 95) {
+      return { status: 409, body: { error: 'Group has reached the maximum of 95 participants.' } };
     }
     if (existing.some((p) => p.displayName.toLowerCase() === displayName.toLowerCase())) {
       return {
@@ -629,6 +634,12 @@ export class SecretSantaService {
       return {
         status: 400,
         body: { error: 'dropoutId, predecessorId, predecessorEdgeVersion, and signature are required.' },
+      };
+    }
+    if (predecessorId === dropoutId) {
+      return {
+        status: 400,
+        body: { error: 'A participant cannot claim their own dropout handoff.' },
       };
     }
 

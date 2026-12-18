@@ -143,6 +143,20 @@ describe('Adversarial Security & Penetration Tests', () => {
       })
     ).rejects.toThrow();
 
+    // Self-claim attack: dropped participant tries to claim their own handoff
+    await service.initiateDropout(groupId, { participantId: aliceId, adminToken });
+    const selfClaimSig = await signData(
+      aliceKeys.signPrivateKeyPkcs8,
+      `HANDOFF_CLAIM|${groupId}|${aliceId}|${aliceId}|${envelopeVersion}`
+    );
+    const selfClaim = await service.claimHandoff(groupId, {
+      dropoutId: aliceId,
+      predecessorId: aliceId,
+      predecessorEdgeVersion: envelopeVersion,
+      signature: selfClaimSig,
+    });
+    expect(selfClaim.status).toBe(400);
+
     // Valid decrypt works
     const decrypted = await decryptEnvelope(aliceKeys.encPrivateKeyPkcs8, encryptedEnvelope, {
       roomId: groupId,
