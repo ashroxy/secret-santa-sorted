@@ -270,6 +270,12 @@ export function VaultCard({
             type="password"
             value={pass}
             onChange={(e) => setPass(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && bundle && pass.length >= 4 && !busy) {
+                e.preventDefault();
+                void makeBackup();
+              }
+            }}
             placeholder="Choose a passphrase (4+ characters)"
             aria-label="Backup passphrase"
           />
@@ -316,6 +322,12 @@ export function VaultCard({
             type="password"
             value={restorePass}
             onChange={(e) => setRestorePass(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !busy) {
+                e.preventDefault();
+                void restoreFromCloud();
+              }
+            }}
             placeholder="Passphrase (leave blank for Passkey)"
             aria-label="Restore passphrase"
           />

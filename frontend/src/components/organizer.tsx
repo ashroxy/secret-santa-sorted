@@ -189,6 +189,12 @@ export function CreateView({ ctx, onWipe }: { ctx: Ctx; onWipe: () => void }) {
                 className="field"
                 value={giverName}
                 onChange={(e) => setGiverName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addRule();
+                  }
+                }}
                 placeholder="Person A (e.g. Alice)"
                 aria-label="Person A"
                 maxLength={40}
@@ -197,6 +203,12 @@ export function CreateView({ ctx, onWipe }: { ctx: Ctx; onWipe: () => void }) {
                 className="field"
                 value={recipientName}
                 onChange={(e) => setRecipientName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addRule();
+                  }
+                }}
                 placeholder="Cannot draw (e.g. Bob)"
                 aria-label="Cannot draw"
                 maxLength={40}

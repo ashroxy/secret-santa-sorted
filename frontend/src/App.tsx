@@ -18,7 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { AuditEvent } from "@sss/core";
-import { api, type GroupDetailsResponse } from "./api";
+import { ApiError, api, type GroupDetailsResponse } from "./api";
 import Intro from "./components/Intro";
 import { Footer } from "./components/panels";
 
@@ -511,7 +511,13 @@ export default function App() {
         setGroup(g);
         setAuditEvents(a.events);
         return g;
-      } catch {
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404 && !explicitGroupId) {
+          setSession(null);
+          setGroup(null);
+          setAuditEvents([]);
+          setIdentity(null);
+        }
         return null;
       }
     },
