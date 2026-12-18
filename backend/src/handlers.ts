@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import {
   GENESIS_HASH,
   SolverError,
@@ -24,10 +25,17 @@ export interface ApiResponse {
   body: unknown;
 }
 
-function randomId(prefix: string): string {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(6));
+function randomId(prefix: string, byteLen = 6): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(byteLen));
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
   return `${prefix}_${hex}`;
+}
+
+function safeTokenEqual(a: string | undefined, b: string): boolean {
+  if (!a) return false;
+  const ha = createHash('sha256').update(a).digest();
+  const hb = createHash('sha256').update(b).digest();
+  return timingSafeEqual(ha, hb);
 }
 
 async function buildAuditEvent(params: {
@@ -73,6 +81,12 @@ export class SecretSantaService {
     if (!name || !budget) {
       return { status: 400, body: { error: 'Group name and budget are required.' } };
     }
+    if (name.length > 80 || budget.length > 40) {
+      return { status: 400, body: { error: 'Group name or budget exceeds maximum length.' } };
+    }
+    if ((input.forbiddenPairs?.length ?? 0) > 100) {
+      return { status: 400, body: { error: 'Too many forbidden pairs (max 100).' } };
+    }
 
     const forbiddenNamePairs: ForbiddenNamePair[] = [];
     for (const pair of input.forbiddenPairs ?? []) {
@@ -88,8 +102,8 @@ export class SecretSantaService {
     }
 
     const groupId = randomId('grp');
-    const inviteToken = randomId('tok');
-    const adminToken = randomId('adm');
+    const inviteToken = randomId('tok', 16);
+    const adminToken = randomId('adm', 16);
     const createdAt = new Date().toISOString();
 
     const initialAudit = await buildAuditEvent({
@@ -189,7 +203,7 @@ export class SecretSantaService {
     if (group.status !== 'OPEN') {
       return { status: 409, body: { error: 'Group has already been drawn.' } };
     }
-    if (!input.inviteToken || input.inviteToken !== group.inviteToken) {
+    if (!safeTokenEqual(input.inviteToken, group.inviteToken)) {
       return { status: 403, body: { error: 'Valid inviteToken is required.' } };
     }
 
@@ -203,8 +217,19 @@ export class SecretSantaService {
         body: { error: 'displayName, encPublicKey, and signPublicKey are required.' },
       };
     }
+    if (
+      displayName.length > 60 ||
+      wishlist.length > 1000 ||
+      encPublicKey.length > 2048 ||
+      signPublicKey.length > 2048
+    ) {
+      return { status: 400, body: { error: 'Participant field exceeds maximum allowed length.' } };
+    }
 
     const existing = await this.repo.listParticipants(groupId);
+    if (existing.length >= 100) {
+      return { status: 409, body: { error: 'Group has reached the maximum of 100 participants.' } };
+    }
     if (existing.some((p) => p.displayName.toLowerCase() === displayName.toLowerCase())) {
       return {
         status: 409,
@@ -255,7 +280,7 @@ export class SecretSantaService {
   ): Promise<ApiResponse> {
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
-    if (!input?.adminToken || input.adminToken !== group.adminToken) {
+    if (!safeTokenEqual(input?.adminToken, group.adminToken)) {
       return { status: 403, body: { error: 'Valid organizer adminToken is required to draw.' } };
     }
     if (group.status !== 'OPEN') {
@@ -366,7 +391,7 @@ export class SecretSantaService {
   ): Promise<ApiResponse> {
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
-    if (!input?.adminToken || input.adminToken !== group.adminToken) {
+    if (!safeTokenEqual(input?.adminToken, group.adminToken)) {
       return { status: 403, body: { error: 'Valid organizer adminToken is required to redraw.' } };
     }
     if (group.status !== 'REPAIR_BLOCKED') {
@@ -479,7 +504,7 @@ export class SecretSantaService {
     const target = await this.repo.getParticipant(groupId, dropoutId);
     if (!target) return { status: 404, body: { error: 'Participant not found.' } };
 
-    const isAdmin = Boolean(input.adminToken && input.adminToken === group.adminToken);
+    const isAdmin = safeTokenEqual(input.adminToken, group.adminToken);
     const hasValidSig = input.signature
       ? await verifySignature(
           target.signPublicKey,
@@ -552,7 +577,7 @@ export class SecretSantaService {
 
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
-    if (!input.bypassAdminCheck && (!input.adminToken || input.adminToken !== group.adminToken)) {
+    if (!input.bypassAdminCheck && !safeTokenEqual(input.adminToken, group.adminToken)) {
       return { status: 403, body: { error: 'Valid organizer adminToken is required.' } };
     }
 
@@ -824,7 +849,7 @@ export class SecretSantaService {
   ): Promise<ApiResponse> {
     const group = await this.repo.getGroup(groupId);
     if (!group) return { status: 404, body: { error: 'Group not found.' } };
-    if (!input.adminToken || input.adminToken !== group.adminToken) {
+    if (!safeTokenEqual(input.adminToken, group.adminToken)) {
       return { status: 403, body: { error: 'Invalid admin token.' } };
     }
     if (group.status !== 'OPEN') {
