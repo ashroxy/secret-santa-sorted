@@ -21,6 +21,7 @@ import type { AuditEvent } from "@sss/core";
 import { ApiError, api, type GroupDetailsResponse } from "./api";
 import Intro from "./components/Intro";
 import { Footer } from "./components/panels";
+import { deleteGroupKeyBundlesAsync } from "./vault";
 
 const DashboardView = lazy(() => import("./components/dashboard").then((m) => ({ default: m.DashboardView })));
 const CreateView = lazy(() => import("./components/organizer").then((m) => ({ default: m.CreateView })));
@@ -594,8 +595,9 @@ export default function App() {
   const wipe = useCallback(() => {
     if (session?.groupId) {
       localStorage.removeItem(`sss_admin_${session.groupId}`);
+      void deleteGroupKeyBundlesAsync(session.groupId);
       for (const k of Object.keys(localStorage)) {
-        if (k.startsWith(`sss_keybundle_${session.groupId}_`) || k.startsWith(`sss_wishlist_${session.groupId}_`)) {
+        if (k.startsWith(`sss_wishlist_${session.groupId}_`)) {
           localStorage.removeItem(k);
         }
       }
