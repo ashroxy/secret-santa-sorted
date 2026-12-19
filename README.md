@@ -1,8 +1,12 @@
 # Secret Santa, Sorted
 
-**Server-Zero-Knowledge Blind Gift Exchange** built on **AWS** for **Winter Hacks (Bharat Builds Tour by AWS × WeMakeDevs)**.
+**Client-Encrypted Blind Gift Exchange** built on **AWS** for **Winter Hacks (Bharat Builds Tour by AWS × WeMakeDevs)**.
+
+**[Watch the 2:52 Demo Video on YouTube →](https://youtu.be/7v-eIfQwqlo)**
 
 Most Secret Santa apps store plaintext pairings in a database where the organizer or server operator can peek. **Secret Santa, Sorted** seals every match inside an AAD-bound hybrid ciphertext envelope in Amazon DynamoDB so only the intended giver's browser key can open it—while supporting constrained forbidden pairs and minimal-perturbation dropout repair.
+
+> **Security boundary:** This app uses client-side authenticated encryption (`RSA-OAEP-256` + `AES-256-GCM`) and a SHA-256/ECDSA hash-chained audit log. It does **not** use a zk-SNARK zero-knowledge proof.
 
 ---
 
@@ -57,8 +61,10 @@ If `B` is unreachable or lost their private key without a Cloud Vault backup, th
 ## Cryptographic Guarantees & Trust Boundary
 
 - **Dual Asymmetric Keys (`window.crypto.subtle`):** Each browser mints separate **RSA-OAEP (2048-bit, SHA-256)** encryption keys and **ECDSA P-256 (SHA-256)** signing keys. Public keys are validated as SPKI at join time (`400` on malformed keys).
+- **IndexedDB Vault Persistence:** Private key bundles are stored in IndexedDB (`sss_vault_v1`) with transparent migration from legacy `localStorage`, and optional **PBKDF2 (600k iterations) + WebAuthn PRF** encrypted Cloud Vault backup.
 - **AAD Context Binding:** Every AES-GCM envelope binds `additionalData = "ss-sorted/v1|{roomId}|{giverId}|{edgeVersion}|{rosterHash}"` so ciphertexts cannot be transplanted across rooms, participants, or versions.
 - **Bearer & Concurrency Protection:** `adminToken` and `inviteToken` use 128-bit CSPRNG entropy compared via SHA-256 + `crypto.timingSafeEqual`. DynamoDB state transitions use atomic `TransactWriteCommand` with optimistic `version` checks.
+- **API & Runtime Hardening:** Sliding-window rate limiting (`30 req/min` per IP + route on `POST`/`PATCH`, returning `429` + `Retry-After`), strict input validation (`400` on malformed payloads), sanitized `x-request-id` correlation headers, structured JSON error logs, and WebSocket `DefaultRouteSettings` throttling (`burst 50 / rate 25`).
 - **Edge Hardening ([customHttp.yml](customHttp.yml)):** Enforces `script-src 'self'` (zero `'unsafe-inline'`), `object-src 'none'`, `frame-ancestors 'none'`, and HSTS on AWS Amplify.
 
 ---
@@ -78,7 +84,8 @@ If `B` is unreachable or lost their private key without a Cloud Vault backup, th
 | `POST /groups/:id/handoff/claim` | ECDSA sig | Santa claims cooperative handoff |
 | `POST /groups/:id/handoff/fulfill` | ECDSA sig | Leaving member re-encrypts successor for Santa |
 | `GET /groups/:id/envelope/:pid` | Public | Fetch opaque Base64 ciphertext envelope |
-| `POST /GET /groups/:id/vault` | ECDSA sig | Store or retrieve PBKDF2 / WebAuthn-PRF wrapped key vault |
+| `POST /groups/:id/vault` | ECDSA sig | Store PBKDF2 / WebAuthn-PRF wrapped key vault |
+| `GET /groups/:id/vault/:pid` | Public | Retrieve encrypted key vault blob |
 | `GET /groups/:id/audit` | Public | Retrieve full SHA-256 + ECDSA audit log |
 
 ---
@@ -87,9 +94,9 @@ If `B` is unreachable or lost their private key without a Cloud Vault backup, th
 
 ```text
 ├── packages/core/     # Shared solver, RSA-OAEP/AES-GCM envelopes, ECDSA, SHA-256 audit chain, Cloud Vault
-├── backend/           # Express server, AWS Lambda handlers, Memory & DynamoDB repositories, local table init
-├── frontend/          # React 19 + Vite 7 + Tailwind v4.1 UI (lazy-loaded views, Passkey Vault, Inspector, 5-Person Demo)
-├── template.yaml      # AWS SAM IaC (HTTP API, WebSocket API, Node 22 arm64 Lambdas, 5 DDB tables, CloudWatch Dashboard)
+├── backend/           # Express server, AWS Lambda handlers, rateLimit.ts, repositoryTypes/memory/dynamo repositories
+├── frontend/          # React 19 + Vite 7 + Tailwind v4.1 UI (IndexedDB Vault, Inspector, dashboardDemo.tsx)
+├── template.yaml      # AWS SAM IaC (HTTP/WS APIs, 3 Node 22 arm64 Lambdas, 5 DDB tables, dashboard, 4 alarms)
 ├── amplify.yml        # AWS Amplify monorepo build spec
 └── customHttp.yml     # Strict CSP & security headers for Amplify Hosting
 ```
@@ -103,7 +110,7 @@ npm ci
 npm run build --workspace=@sss/core
 npm test --workspace=@sss/core       # 16 tests (solver, envelopes, audit chain, vault crypto)
 npm run build --workspace=@sss/backend
-npm test --workspace=@sss/backend    # 12+ tests (service, DynamoDB transactions, security, WebSocket/fanout)
+npm test --workspace=@sss/backend    # 18 tests (service, DynamoDB txns, rate limit, HTTP hardening, WS/fanout)
 npm run typecheck --workspace=@sss/frontend
 npm run build --workspace=@sss/frontend
 ```
@@ -112,7 +119,7 @@ npm run build --workspace=@sss/frontend
 
 ```powershell
 # 1. Start AWS DynamoDB Local on port 8000 (Java 17+)
-java -D"java.library.path=C:\Users\User\.aws-local\dynamodb-local\DynamoDBLocal_lib" -jar "C:\Users\User\.aws-local\dynamodb-local\DynamoDBLocal.jar" -sharedDb -port 8000
+java -D"java.library.path=<DYNAMODB_LOCAL_DIR>\DynamoDBLocal_lib" -jar "<DYNAMODB_LOCAL_DIR>\DynamoDBLocal.jar" -sharedDb -port 8000
 
 # 2. Initialize tables & run backend against DynamoDB Local
 $env:DYNAMODB_ENDPOINT="http://localhost:8000"
