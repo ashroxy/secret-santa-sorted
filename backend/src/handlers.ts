@@ -78,13 +78,16 @@ export class SecretSantaService {
     budget?: string;
     forbiddenPairs?: Array<{ giverName: string; recipientName: string; mutual?: boolean }>;
   }): Promise<ApiResponse> {
-    const name = input.name?.trim();
-    const budget = input.budget?.trim();
+    const name = typeof input?.name === 'string' ? input.name.trim() : '';
+    const budget = typeof input?.budget === 'string' ? input.budget.trim() : '';
     if (!name || !budget) {
       return { status: 400, body: { error: 'Group name and budget are required.' } };
     }
     if (name.length > 80 || budget.length > 40) {
       return { status: 400, body: { error: 'Group name or budget exceeds maximum length.' } };
+    }
+    if (input.forbiddenPairs !== undefined && !Array.isArray(input.forbiddenPairs)) {
+      return { status: 400, body: { error: 'forbiddenPairs must be an array.' } };
     }
     if ((input.forbiddenPairs?.length ?? 0) > 100) {
       return { status: 400, body: { error: 'Too many forbidden pairs (max 100).' } };
@@ -99,8 +102,8 @@ export class SecretSantaService {
       forbiddenNamePairs.push({ giverName: g, recipientName: r });
     };
     for (const pair of input.forbiddenPairs ?? []) {
-      const giverName = pair.giverName?.trim();
-      const recipientName = pair.recipientName?.trim();
+      const giverName = typeof pair?.giverName === 'string' ? pair.giverName.trim() : '';
+      const recipientName = typeof pair?.recipientName === 'string' ? pair.recipientName.trim() : '';
       if (!giverName || !recipientName || giverName.toLowerCase() === recipientName.toLowerCase()) {
         continue;
       }

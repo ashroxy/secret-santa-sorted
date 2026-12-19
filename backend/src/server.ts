@@ -1,10 +1,12 @@
 import { createServer, type Server as HttpServer } from 'node:http';
+import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import cors from 'cors';
 import express from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SecretSantaService } from './handlers.js';
 import { DynamoRepository, MemoryRepository, type GroupRepository } from './repository.js';
+import { SlidingWindowRateLimiter } from './rateLimit.js';
 
 export function buildRepoFromEnv(): { repo: GroupRepository; useDynamo: boolean } {
   const useDynamo = Boolean(process.env.GROUPS_TABLE && process.env.PARTICIPANTS_TABLE);
@@ -26,6 +28,7 @@ export function createServerApp(repo: GroupRepository, useDynamo = false): {
   broadcastGroupUpdate: (groupId: string, type?: string) => void;
 } {
   const service = new SecretSantaService(repo);
+  const mutationLimiter = new SlidingWindowRateLimiter(30, 60_000);
   const app = express();
   const httpServer = createServer(app);
   const wss = new WebSocketServer({ server: httpServer, path: '/ws' });
@@ -64,10 +67,23 @@ export function createServerApp(repo: GroupRepository, useDynamo = false): {
   app.disable('x-powered-by');
   app.use(cors());
   app.use(express.json({ limit: '64kb' }));
-  app.use((_req, res, next) => {
+  const safeRequestIdRe = /^[A-Za-z0-9._-]{1,64}$/;
+  app.use((req, res, next) => {
+    const rawId = req.headers['x-request-id'];
+    const reqId = typeof rawId === 'string' && safeRequestIdRe.test(rawId) ? rawId : randomUUID();
+    res.setHeader('X-Request-Id', reqId);
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Cache-Control', 'no-store');
+    if (req.method === 'POST' || req.method === 'PATCH') {
+      const ip = req.ip ?? req.socket.remoteAddress ?? 'unknown';
+      const decision = mutationLimiter.check(`${ip}:${req.path}`);
+      if (!decision.allowed) {
+        res.setHeader('Retry-After', String(decision.retryAfterSec));
+        res.status(429).json({ error: 'Too many requests. Please slow down and try again.' });
+        return;
+      }
+    }
     next();
   });
 
